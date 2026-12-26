@@ -1,0 +1,489 @@
+"""On-demand SQLite projection shared by the command line and loopback viewer."""
+
+import json
+import re
+from collections import defaultdict
+from urllib.parse import quote
+
+from web_index import fold, refresh
+
+ORDER = "pri DESC,degree DESC,uid"
+ALL = ("wikilink", "contains", "cites", "equivalent", "depends_on", "generalizes")
+TYPES = {
+    "all": "1",
+    "record": "record",
+    "pdf": "toc IS NOT NULL",
+    "stub": "availability='stub'",
+    "idOnly": "id_only",
+    "single": "toc='single_page'",
+    "manual": "toc='need_manual_toc'",
+    "online": "toc='online_only'",
+    **{t: f"kind='{t}'" for t in ("item", "note", "section", "concept", "source")},
+}
+GAPS = {
+    "reading_gap": "gap='reading_gap'",
+    "knowledge_gap": "gap='knowledge_gap'",
+    "review": "review",
+    "match": "uncertain",
+}
+
+
+def marks(items):
+    return ",".join("?" for _ in items) or "NULL"
+
+
+def visibility(opt):
+    tests, args = ["1"], []
+    for field, key in [("sid", "sources"), ("temp", "temps")]:
+        items = opt.get(key)
+        if items is not None:
+            tests.append(f"{field} IN ({marks(items)})")
+            args.extend(items)
+    if not opt.get("stubs", True):
+        tests.append("availability!='stub'")
+    if not opt.get("cold", True):
+        tests.append("temp!='cold'")
+    return " AND ".join(tests), args
+
+
+class Graph:
+    def __init__(self, k, web=False):
+        self.k = k
+        self.db = k.db
+        self.web = web
+        refresh(k)
+
+    def sources(self):
+        sources = {
+            sid: dict(name=name, trust=trust, type=tp, files={}, count=0)
+            for sid, name, trust, tp in self.db.execute(
+                "SELECT source_id,name,trust,type FROM sources WHERE enabled"
+            )
+        }
+        for sid, kind, total in self.db.execute("""SELECT json_extract(data,'$.source'),
+                json_extract(data,'$.kind'),count(*) FROM inventory GROUP BY 1,2"""):
+            if sid in sources:
+                sources[sid]["files"][kind] = total
+        for sid, count in self.db.execute("SELECT sid,count(*) FROM web_rank GROUP BY sid"):
+            sources[sid]["count"] = count
+        return sources
+
+    def stats(self):
+        nodes, stubs, degree = (
+            self.db.execute("""SELECT count(*),coalesce(sum(availability='stub'),0),
+                                              coalesce(sum(degree),0) FROM web_rank""").fetchone()
+        )
+        return dict(nodes=nodes, edges=degree // 2, stubs=stubs)
+
+    def serialize(self, ids):
+        if not ids:
+            return []
+        k = self.k
+        ids = list(dict.fromkeys(ids))
+        parents = [
+            r[0]
+            for r in self.db.execute(
+                f"SELECT DISTINCT book_uid FROM nodes WHERE uid IN ({marks(ids)}) AND book_uid IS NOT NULL",
+                ids,
+            )
+        ]
+        ids = list(dict.fromkeys(ids + parents))
+        aliases = defaultdict(list)
+        oa = {}
+        for name, u, kind, cited in self.db.execute(
+            f"""SELECT alias_norm,uid,alias_type,
+              json_extract(w.data,'$.cited_by') FROM node_aliases a INDEXED BY by_alias_uid LEFT JOIN works w
+              ON a.alias_type='openalex' AND w.id=a.alias_norm WHERE uid IN ({marks(ids)})""",
+            ids,
+        ):
+            aliases[u].append((kind, name))
+            oa[name] = {"cited_by": cited}
+        rows = self.db.execute(
+            f"""SELECT n.*,w.degree,w.inc,w.local,w.pri,w.gap FROM nodes n
+               JOIN web_rank w USING(uid) WHERE n.uid IN ({marks(ids)})""",
+            ids,
+        )
+
+        def pdfurl(u):
+            return "/pdf?uid=" + quote(u, safe="")
+
+        result = []
+        for r in rows:
+            u, sid, kind = r["uid"], r["source_id"], r["node_type"]
+            extra = json.loads(r["extra"])
+            node = dict(
+                u=u,
+                t=r["title"],
+                s=sid,
+                k=kind,
+                a=r["avail"],
+                c=r["status"],
+                degree=r["degree"],
+                pri=r["pri"],
+            )
+            if r["book_uid"]:
+                node["b"] = r["book_uid"]
+            if r["gap"]:
+                node["gap"] = r["gap"]
+            if r["inc"]:
+                node.update(inc=r["inc"], local=r["local"])
+            if r["path"]:
+                if kind == "note":
+                    vault = k.sources[sid].get("vault_name") or k.sources[sid]["path"].name
+                    node["url"] = (
+                        "obsidian://open?vault="
+                        + quote(vault)
+                        + "&file="
+                        + quote(r["path"], safe="")
+                    )
+                else:
+                    node["url"] = (
+                        pdfurl(u) if self.web else (k.sources[sid]["path"] / r["path"]).as_uri()
+                    )
+            if extra.get("zotero"):
+                node["url"] = "zotero://select/library/items/" + extra["key"]
+                node["pdfs"] = len(extra["pdfs"])
+                node["authors"] = extra.get("authors", [])[:5]
+                node["journal"] = extra.get("journal")
+            if r["pdf_start"]:
+                node.update(p=r["pdf_start"], end=r["pdf_end"])
+            if r["page_offset"] is not None:
+                node["delta"] = r["page_offset"]
+            if extra.get("toc_source"):
+                node["toc"] = extra["toc_source"]
+                if extra.get("toc_scope"):
+                    node["scope"] = extra["toc_scope"]
+                    node["method"] = extra.get("toc_method")
+                    node["tocPages"] = extra.get("toc_pages")
+                    if extra.get("toc_ranges"):
+                        node["tocRanges"] = extra["toc_ranges"]
+                    if extra.get("companion"):
+                        comp = k.one(
+                            "SELECT path,source_id,content_hash FROM nodes WHERE uid=?",
+                            extra["companion"],
+                        )
+                        if comp and comp[2] == extra.get("companion_sha") and comp[1] in k.sources:
+                            node["companionUrl"] = (
+                                pdfurl(extra["companion"])
+                                if self.web
+                                else (k.sources[comp[1]]["path"] / comp[0]).as_uri()
+                            )
+                if extra.get("variable_pagination"):
+                    node["variable"] = True
+            if extra.get("page"):
+                node["page"] = True
+            if r["hit_count"]:
+                node["h"] = r["hit_count"]
+            if r["pinned"]:
+                node["pin"] = True
+            if r["tags_json"] != "[]":
+                node["tags"] = json.loads(r["tags_json"])
+            for attr in ["doi", "arxiv_id", "isbn", "year", "first_author"]:
+                if r[attr]:
+                    node[attr] = r[attr]
+            for tp, name in aliases[u]:
+                if tp == "openalex":
+                    node.update(oa=name, oaCount=oa.get(name, {}).get("cited_by"))
+                elif tp == "possible_match":
+                    node.setdefault("possible", []).append(name)
+                else:
+                    node.setdefault("aliases", []).append(name)
+            if node["a"] == "stub":
+                if node.get("oa") and not extra.get("title"):
+                    node["idOnly"] = True
+                if node.get("oa"):
+                    node["uri"] = "https://openalex.org/" + node["oa"]
+                elif node.get("doi"):
+                    node["uri"] = "https://doi.org/" + quote(node["doi"], safe="/")
+                elif node.get("arxiv_id"):
+                    node["uri"] = "https://arxiv.org/abs/" + quote(node["arxiv_id"], safe="/")
+            result.append(node)
+        return result
+
+    def ids(self, where, args=(), limit=250, order=ORDER, offset=0):
+        return [
+            r[0]
+            for r in self.db.execute(
+                f"""SELECT uid FROM web_rank WHERE {where}
+             ORDER BY {order} LIMIT ? OFFSET ?""",
+                [*args, limit, offset],
+            )
+        ]
+
+    def adjacent(self, ids, rels):
+        if not ids or not rels:
+            return set()
+        out = set()
+        for a, b in [("src_id", "dst_id"), ("dst_id", "src_id")]:
+            out.update(
+                r[0]
+                for r in self.db.execute(
+                    f"SELECT {b} FROM edges WHERE {a} IN ({marks(ids)}) AND rel IN ({marks(rels)})",
+                    [*ids, *rels],
+                )
+            )
+        return out
+
+    def trunk(self, where, args, rels, limit):
+        keep = {}
+
+        def group(uid, types, cap):
+            near = self.adjacent([uid], set(rels) & set(types))
+            if near:
+                ids = self.ids(f"{where} AND uid IN ({marks(near)})", [*args, *near], cap)
+                if ids:
+                    keep[uid] = 0
+                    keep.update(dict.fromkeys(ids, 1))
+
+        main = where + " AND sid='main' AND kind='note'"
+        for u in self.ids(main, args, 75):
+            group(u, ["wikilink"], 10)
+        for u in self.ids(main + " AND paper", args, 6):
+            group(u, ["cites"], 9)
+        for u in self.ids(
+            where
+            + """ AND availability!='stub' AND uid IN (
+            SELECT uid FROM node_aliases WHERE alias_type='openalex')""",
+            args,
+            1,
+        ):
+            group(u, ["cites"], 10)
+        for (sid,) in self.db.execute("SELECT source_id FROM sources WHERE enabled"):
+            if any(u.startswith(sid + ":") for u in keep):
+                continue
+            for u in self.ids(
+                where + " AND sid=?", [*args, sid], 1, "pg DESC,(kind='source') DESC," + ORDER
+            ):
+                group(u, rels, 7)
+                keep[u] = 0
+        if len(keep) < 8:
+            keep.update(dict.fromkeys(self.ids(where + " AND kind!='section'", args, 24), 0))
+        return dict(list(keep.items())[:limit])
+
+    def project(self, opt):
+        limit = int(opt.get("limit", 250))
+        radius = int(opt.get("radius", 1))
+        if radius not in (1, 2) or not 1 <= limit <= 2000:
+            raise ValueError("Invalid graph bounds")
+        view = opt.get("view", "ego")
+        where, args = visibility(opt)
+        rels = opt.get("rels")
+        rels = ALL if rels is None else rels
+        if view == "trunk":
+            chosen = self.trunk(where, args, rels, limit)
+        elif view == "papers":
+            rels = ["cites"] if "cites" in rels else []
+            chosen = {}
+            if rels:
+                sql = f"""WITH visible AS MATERIALIZED (SELECT uid FROM web_rank WHERE paper AND {where}),
+                pairs AS MATERIALIZED (SELECT src_id,dst_id FROM edges WHERE rel='cites'
+                 AND src_id IN visible AND dst_id IN visible)
+                SELECT uid FROM web_rank WHERE uid IN (SELECT src_id FROM pairs UNION SELECT dst_id FROM pairs)
+                ORDER BY {ORDER} LIMIT ?"""
+                chosen = dict.fromkeys((r[0] for r in self.db.execute(sql, [*args, limit])), 0)
+        elif view in ("focus", "ego"):
+            seeds = opt.get("focus") or []
+            if not seeds and view == "focus":
+                raise ValueError("Missing focus")
+            chosen = {}
+            layer = set(seeds)
+            for depth in range(radius + 1):
+                if depth or seeds:
+                    layer.difference_update(chosen)
+                    if not layer:
+                        break
+                    cond, params = f"uid IN ({marks(layer)})", list(layer)
+                else:
+                    cond, params = "seed", []
+                take = self.ids(where + " AND " + cond, [*args, *params], limit - len(chosen))
+                chosen.update(dict.fromkeys(take, depth))
+                if not take or len(chosen) >= limit or depth == radius:
+                    break
+                layer = self.adjacent(take, rels)
+        else:
+            raise ValueError("Invalid view")
+        edges = []
+        if chosen and rels:
+            sql = f"""SELECT src_id,dst_id,rel,evidence_page,
+                    CASE WHEN rel='contains' THEN '' ELSE substr(context,1,400) END,status,weight
+                    FROM edges WHERE src_id IN ({marks(chosen)}) AND dst_id IN ({marks(chosen)})
+                    AND rel IN ({marks(rels)}) ORDER BY src_id,dst_id,rel,evidence_page"""
+            edges = [list(r) for r in self.db.execute(sql, [*chosen, *chosen, *rels])]
+        return dict(nodes=self.serialize(list(chosen)), ids=list(chosen), edges=edges, depth=chosen)
+
+    def payload(self, **opts):
+        result = self.project(opts)
+        order = {u: i for i, u in enumerate(result["ids"])}
+        by = {r["u"]: r for r in result["nodes"]}
+        nodes = []
+        for u in order:
+            n = dict(by[u], depth=result["depth"][u])
+            if "b" in n:
+                root = by[n.pop("b")]
+                n.update(book_uid=root["u"], url=root["url"] + "#page=" + str(n["p"]))
+            if "url" in n:
+                n["uri"] = n["url"]
+            nodes.append(n)
+        return dict(
+            nodes=nodes, edges=[[order[a], order[b], *other] for a, b, *other in result["edges"]]
+        )
+
+    def detail(self, uid, category="all", page=0):
+        if not self.k.one("SELECT 1 FROM web_rank WHERE uid=?", uid):
+            raise KeyError(uid)
+        # Page even highly cited works. Translation links are always pinned in the actions.
+        sql = """WITH links AS (
+            SELECT *,dst_id other,1 outgoing FROM edges WHERE src_id=?
+            UNION ALL SELECT *,src_id other,0 outgoing FROM edges WHERE dst_id=?
+        ) """
+        rules = {
+            "all": "1",
+            "refs": "rel='cites' AND outgoing",
+            "citing": "rel='cites' AND NOT outgoing",
+            "children": "rel='contains' AND outgoing",
+        }
+        counts = dict(
+            zip(
+                rules,
+                self.db.execute(
+                    sql
+                    + "SELECT "
+                    + ",".join("total(" + r + ")" for r in rules.values())
+                    + " FROM links JOIN web_rank ON uid=other",
+                    (uid, uid),
+                ).fetchone(),
+            )
+        )
+
+        def links(cond, limit, offset):
+            return [
+                list(r)
+                for r in self.db.execute(
+                    sql
+                    + """SELECT src_id,dst_id,rel,evidence_page,
+                substr(context,1,400),links.status,weight FROM links JOIN web_rank ON uid=other
+                JOIN nodes n USING(uid) WHERE """
+                    + cond
+                    + """ ORDER BY (rel='equivalent') DESC,
+                (rel='contains' AND outgoing) DESC,CASE WHEN rel='contains' THEN n.pdf_start END,
+                pri DESC,degree DESC,uid LIMIT ? OFFSET ?""",
+                    (uid, uid, limit, offset),
+                )
+            ]
+
+        edges = links(rules[category], 30, page * 30)
+        editions = links("rel='equivalent' AND context LIKE '中英对照 · %'", 10, 0)
+        ids = [uid] + [b if a == uid else a for a, b, *_ in edges + editions]
+        ids.extend(
+            r[0]
+            for r in self.db.execute(
+                """SELECT alias_norm FROM node_aliases INDEXED BY by_alias_uid
+                    WHERE uid=? AND alias_type='possible_match' LIMIT 20""",
+                (uid,),
+            )
+        )
+        return dict(nodes=self.serialize(ids), edges=edges, editions=editions, counts=counts)
+
+    def listing(self, opt, mode):
+        where, args = visibility({} if mode == "search" else opt)
+        size = 30 if mode == "search" else 60
+        order = "(kind='section')," + ORDER
+        counts = {}
+        if mode == "gaps":
+            counts = dict(
+                zip(
+                    GAPS,
+                    self.db.execute(
+                        "SELECT "
+                        + ",".join("total(" + r + ")" for r in GAPS.values())
+                        + " FROM web_rank WHERE "
+                        + where,
+                        args,
+                    ).fetchone(),
+                )
+            )
+            where += " AND " + GAPS[opt["gap"]]
+            order = "local DESC," + ORDER
+        elif mode == "tile":
+            where += " AND sid=?"
+            args.append(opt["sid"])
+            order = "uid"
+            size = 100
+        else:
+            where += " AND " + TYPES[opt.get("filter", "all")]
+        q = fold(opt.get("q", ""))
+        rank = []
+        if q:
+            where += " AND (instr(searchable,?) OR instr(lower(uid),?))"
+            args.extend([q, q])
+            order = (
+                """CASE WHEN lower(uid)=? OR EXISTS (SELECT 1 FROM nodes n WHERE n.uid=web_rank.uid
+                AND (fold(n.title)=? OR n.doi=?)) THEN 0 WHEN instr(searchable,?)=1 THEN 1
+                WHEN instr(searchable,?)>0 THEN 2 ELSE 3 END,"""
+                + ORDER
+            )
+            self.db.create_function("fold", 1, fold)
+            rank = [q] * 5
+        count = self.k.one("SELECT count(*) FROM web_rank WHERE " + where, *args)[0]
+        page = min(opt.get("page", 0), max(0, (count - 1) // size))
+        ids = self.ids(where, args + rank, size, order, page * size)
+        raw_q = (opt.get("q") or "").strip()
+        if (
+            mode == "search"
+            and len(raw_q) >= 2
+            and not raw_q.startswith("10.")
+            and not re.match(r"^[A-Za-z0-9_-]+:(?:\S|$)", raw_q)
+        ):
+            try:
+                import title_search
+
+                filt = opt.get("filter", "all")
+                hits = title_search.vector_hits(
+                    self.k,
+                    raw_q,
+                    scopes=opt.get("sources"),
+                    kinds=[filt] if filt in ("note", "source", "section") else None,
+                    limit=max(size * 2, 40),
+                    min_sim=0.72,
+                    no_cold=not opt.get("cold", True),
+                    no_stubs=not opt.get("stubs", True),
+                )
+                seen = set(ids)
+                cand = []
+                for _score, item in hits:
+                    uid = item.get("uid") if isinstance(item, dict) else item
+                    if uid and uid not in seen:
+                        seen.add(uid)
+                        cand.append(uid)
+                if cand:
+                    sem_where, sem_args = visibility(opt)
+                    sem_where += " AND " + TYPES[filt]
+                    valid = {
+                        r[0]
+                        for r in self.db.execute(
+                            f"SELECT uid FROM web_rank WHERE {sem_where} AND uid IN ({marks(cand)})",
+                            [*sem_args, *cand],
+                        )
+                    }
+                    extra = [u for u in cand if u in valid]
+                    if extra:
+                        count += len(extra)
+                        if len(ids) < size:
+                            ids.extend(extra[: size - len(ids)])
+            except Exception:
+                pass
+        return dict(total=count, page=page, counts=counts, ids=ids, nodes=self.serialize(ids))
+
+    def panorama(self, opt):
+        where, args = visibility(opt)
+        groups = dict(
+            self.db.execute(
+                "SELECT sid,count(*) FROM web_rank WHERE " + where + " GROUP BY sid", args
+            )
+        )
+        return dict(groups=groups, total=sum(groups.values()))
+
+    def export(self, **opts):
+        from viewer import launchpad
+
+        return launchpad(self.k, opts)

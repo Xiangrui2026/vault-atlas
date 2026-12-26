@@ -1,0 +1,549 @@
+function row(i, subtitle, fn = () => focusNode(i), tag = true) {
+  const n = N[i],
+    r = button('row', '', fn);
+  r.style.setProperty('--color', color(i));
+  const desc = el('div');
+  desc.append(
+    el('strong', '', n.t),
+    el(
+      'small',
+      '',
+      subtitle ||
+        [
+          src(i),
+          label(i),
+          n.b !== undefined ? N[n.b].t : '',
+          n.p ? 'PDF ' + n.p : '',
+          n.year,
+          n.doi,
+        ]
+          .filter(Boolean)
+          .join(' · '),
+    ),
+  );
+  r.append(el('i', 'swatch'), desc);
+  if (tag)
+    r.append(
+      el('span', 'tag', n.gap === 'reading_gap' ? '引文缺口' : n.gap ? '学习盲区' : label(i)),
+    );
+  r.title = n.t;
+  return r;
+}
+function closeDetail(refit = true) {
+  cancel('detail');
+  merge('detail');
+  if ($('detail').hidden) return;
+  $('detail').hidden = true;
+  $('detail').replaceChildren();
+  state.selected = null;
+  if (refit) fit();
+}
+function link(title, url, primary = false) {
+  const a = el('a', 'action' + (primary ? ' primary' : ''), title);
+  a.href = url;
+  a.rel = 'noopener noreferrer';
+  a.target = '_blank';
+  return a;
+}
+// Only explicitly recorded language pairs qualify. Identical PDF copies also use equivalent.
+function editionLabel(i, edge) {
+  const [from, , rel, , evidence, status] = edge;
+  if (rel !== 'equivalent' || status !== 'verified' || !evidence?.startsWith('中英对照 · '))
+    return '';
+  return from === i ? '英文原版' : '中译本';
+}
+async function detail(i) {
+  const result = await api('detail', { uid: i }, 'detail');
+  if (!result) return;
+  merge('detail', result.nodes);
+  const box = $('detail'),
+    wasClosed = box.hidden;
+  box.hidden = false;
+  box.replaceChildren();
+  box.scrollTop = 0;
+  state.selected = i;
+  const n = N[i],
+    book = N[root(i)];
+  const close = button('close', '×', () => closeDetail());
+  close.setAttribute('aria-label', '关闭详情');
+  const top = el('div', 'eyebrow');
+  top.style.setProperty('--color', color(i));
+  top.append(el('i', 'swatch'), src(i) + '  /  ' + label(i));
+  box.append(close, top, el('h2', '', n.t));
+  if (n.b !== undefined) box.append(button('action', '↗ ' + book.t, () => focusNode(n.b)));
+  const tags = el('div', 'line');
+  for (const x of [
+    temperatures[n.c],
+    n.h ? n.h + ' 次阅读' : '',
+    n.pin ? '已置顶' : '',
+    ...(n.tags || []),
+  ].filter(Boolean))
+    tags.append(el('span', 'pill', x));
+  if (n.gap)
+    tags.append(el('span', 'pill warn', n.gap === 'reading_gap' ? '引文缺口' : '学习盲区'));
+  box.append(tags);
+  function para(text) {
+    box.append(el('p', '', text));
+  }
+  const meta = [n.authors?.join(', ') || n.first_author, n.year, n.journal]
+    .filter(Boolean)
+    .join(' · ');
+  if (meta) para(meta);
+  if (n.doi) para('DOI  ' + n.doi);
+  if (n.isbn) para('ISBN  ' + n.isbn);
+  if (n.arxiv_id) para('arXiv  ' + n.arxiv_id);
+  if (n.p) {
+    const range = n.p === n.end ? n.p : n.p + '–' + n.end;
+    para(
+      'PDF ' +
+        range +
+        ' 页' +
+        (n.delta != null && n.p - n.delta > 0
+          ? ' · 起始印刷页 ' + (n.p - n.delta)
+          : n.delta == null
+            ? ' · 页码偏移未核定'
+            : ''),
+    );
+  }
+  if (n.scope) {
+    const method =
+      {
+        page_headings: '原文标题',
+        map_headings: '导图标题',
+        figure_captions: '原文图注',
+        companion_contents: '同套书总目录',
+      }[n.method] || '印刷目录';
+    const scope = {
+      chapter: '章级索引',
+      section: '章节索引',
+      heading: '标题索引',
+      part: '分册索引',
+      figure: '插图索引',
+    };
+    const ranges = n.tocRanges || (n.tocPages?.length ? [n.tocPages] : []);
+    const pages = ranges.length
+      ? ' · PDF ' + ranges.map(([a, b]) => (a === b ? a : a + '–' + b)).join('、') + ' 页'
+      : '';
+    para(method + ' · ' + (scope[n.scope] || '目录索引') + pages + ' · 可对照原页复核');
+  }
+  if (n.variable) para('分段编页，各章按实际 PDF 起始页定位。');
+  if (n.idOnly) para('OpenAlex 仅提供了标识，题名待补。');
+  if (n.toc === 'single_page') para('单页资料，直接打开原页。');
+  if (n.toc && !['outline', 'visual', 'single_page'].includes(n.toc))
+    para(
+      n.toc === 'online_only'
+        ? 'iCloud 按需下载，当前仅索引文件名'
+        : n.toc === 'need_manual_toc'
+          ? '没有可用书签，待读目录页'
+          : '全文暂不可用',
+    );
+  if (n.pdfs !== undefined)
+    para(n.pdfs ? 'Zotero · ' + n.pdfs + ' 个 PDF 附件' : '仅有 Zotero 书目 · 暂无 PDF');
+  if (n.inc) para('图内被引 ' + n.inc + ' 次，其中本地实体引用 ' + n.local + ' 次');
+  if (n.oaCount != null) para('OpenAlex 快照被引 ' + fmt(n.oaCount) + ' 次');
+  const actions = el('div', 'actions');
+  actions.append(button('action primary', '展开邻域', () => focusNode(i)));
+  for (const edge of result.editions) {
+    const j = edge[0] === i ? edge[1] : edge[0];
+    const edition = editionLabel(i, edge);
+    if (!edition) continue;
+    const target = N[j];
+    const jump = button('action', '切换到' + edition, () => focusNode(j));
+    jump.title = target.t;
+    actions.append(jump);
+    if (target.b !== undefined && N[target.b].url && target.p)
+      actions.append(
+        link(edition + '第 ' + target.p + ' 页', N[target.b].url + '#page=' + target.p),
+      );
+  }
+  const tocUrl = n.method === 'companion_contents' ? n.companionUrl : n.url;
+  if (tocUrl && n.tocPages?.length)
+    actions.append(link('查看原目录', tocUrl + '#page=' + n.tocPages[0]));
+  if (book.url)
+    actions.append(
+      link(
+        n.k === 'note'
+          ? '在 Obsidian 打开'
+          : book.pdfs !== undefined
+            ? '在 Zotero 打开'
+            : '打开 PDF',
+        book.url + (n.p ? '#page=' + n.p : ''),
+      ),
+    );
+  if (
+    n.oa ||
+    n.doi ||
+    (n.k === 'source' && (n.s === 'zotero' || n.s === 'papers' || n.a === 'stub'))
+  ) {
+    const group = el('div', 'paperActions');
+    for (const [kind, label] of Object.entries(directions))
+      group.append(button('action', label, () => openDiscovery(i, n.t, kind)));
+    box.append(el('h3', 'divider', 'OpenAlex · 在线查找'), group);
+  }
+  if (n.oa) actions.append(link('OpenAlex', 'https://openalex.org/' + n.oa));
+  if (n.doi) actions.append(link('DOI', 'https://doi.org/' + encodeURI(n.doi)));
+  if (n.arxiv_id)
+    actions.append(link('arXiv', 'https://arxiv.org/abs/' + encodeURIComponent(n.arxiv_id)));
+  actions.append(
+    button('action', '复制标识', async (e) => {
+      const button = e.currentTarget;
+      try {
+        await navigator.clipboard.writeText(uid(i));
+        button.textContent = '已复制';
+      } catch {
+        para(uid(i));
+      }
+    }),
+  );
+  box.append(actions);
+  if (n.possible) {
+    box.append(el('h3', 'divider', '待确认匹配'));
+    for (const u of n.possible) if (N[u]) box.append(row(byUID.get(u)));
+  }
+  const filtersByRel = { all: '全部', refs: '参考文献', citing: '被引', children: '下级' };
+  const part = el('div', 'line'),
+    related = el('div');
+  let category = 'all',
+    cursor = 0;
+  function mark() {
+    part.replaceChildren();
+    for (const [key, title] of Object.entries(filtersByRel)) {
+      if (!result.counts[key]) continue;
+      part.append(
+        button(
+          'choice' + (key === category ? ' active' : ''),
+          title + ' ' + result.counts[key],
+          async () => {
+            category = key;
+            cursor = 0;
+            mark();
+            await more(true);
+          },
+        ),
+      );
+    }
+  }
+  async function more(reset) {
+    const res = await api('detail', { uid: i, category, page: cursor }, 'detail');
+    if (!res || state.selected !== i) return;
+    if (reset) related.replaceChildren();
+    // Keep pages belonging only to the active detail. Release them on close.
+    merge('detail', [...(reset ? result.nodes : pools.get('detail') || []), ...res.nodes]);
+    show(res);
+  }
+  function show(res) {
+    related.querySelector('.next')?.remove();
+    for (const edge of res.edges) {
+      const [a, b, r, p, context, status] = edge;
+      const j = a === i ? b : a;
+      const info =
+        (a === i ? '→ ' : '← ') +
+        (editionLabel(i, edge) || rels[r]) +
+        (p ? ' · p.' + p : '') +
+        (status === 'draft' ? ' · 草稿' : '') +
+        (context ? ' · ' + context : '');
+      related.append(row(j, info, () => focusNode(j), false));
+    }
+    if ((cursor + 1) * 30 < res.counts[category]) {
+      related.append(
+        button(
+          'action next',
+          '继续展开 · 剩余 ' + (res.counts[category] - (cursor + 1) * 30),
+          (e) => {
+            e.currentTarget.disabled = true;
+            cursor++;
+            more(false);
+          },
+        ),
+      );
+    }
+  }
+  mark();
+  box.append(el('h3', 'divider', '直接关系 · 全部图层'), part, related);
+  if (!result.counts.all) para('暂未发现直接关系。');
+  show(result);
+  if (wasClosed && state.view !== 'overview' && points.length) fit();
+  else invalidate();
+}
+function paged(box, result, subtitle) {
+  const list = result.ids;
+  const size = 60;
+  state.page = clamp(state.page, 0, Math.max(0, Math.ceil(result.total / size) - 1));
+  const pager = el('div', 'pager');
+  const change = (step) => {
+    state.page += step;
+    refresh();
+  };
+  const prev = button('', '上一页', () => change(-1)),
+    next = button('', '下一页', () => change(1));
+  prev.disabled = !state.page;
+  next.disabled = (state.page + 1) * size >= result.total;
+  pager.append(
+    prev,
+    el(
+      'small',
+      '',
+      fmt(result.total) +
+        ' 项  ·  ' +
+        (state.page + 1) +
+        ' / ' +
+        Math.max(1, Math.ceil(result.total / size)),
+    ),
+    next,
+  );
+  box.append(pager);
+  for (const i of list) box.append(row(i, subtitle?.(i)));
+  if (!result.total) box.append(el('p', '', '当前筛选下没有条目。'));
+  if (result.total > size) {
+    const last = pager.cloneNode(true);
+    last.firstChild.onclick = () => change(-1);
+    last.lastChild.onclick = () => change(1);
+    box.append(last);
+  }
+  box.scrollTop = 0;
+}
+async function catalog() {
+  const result = await api(
+    'list',
+    { ...filters(), filter: state.filter, q: state.catalogQuery, page: state.page },
+    'view',
+  );
+  if (!result || state.tab !== 'list') return;
+  merge('list', result.nodes);
+  const box = $('catalog');
+  box.replaceChildren();
+  const top = el('div', 'catalogHead'),
+    filter = el('select');
+  filter.setAttribute('aria-label', '资料类型');
+  for (const [key, title] of Object.entries({
+    all: '全部资料',
+    note: '笔记',
+    pdf: 'PDF 文件',
+    record: 'Zotero 书目',
+    section: '目录章节',
+    item: '阅读条目',
+    concept: '概念',
+    stub: '虚引用',
+    idOnly: '仅有 OpenAlex 标识',
+    single: '单页资料',
+    manual: '待补目录',
+    online: '仅在线',
+  })) {
+    const option = el('option', '', title);
+    option.value = key;
+    filter.append(option);
+  }
+  filter.value = state.filter;
+  filter.onchange = () => {
+    state.filter = filter.value;
+    state.page = 0;
+    catalog();
+  };
+  top.append(el('h2', '', '资料索引'), filter);
+  box.append(top);
+  if (state.catalogQuery) {
+    const q = state.catalogQuery;
+    box.append(
+      button('action', '搜索 “' + q + '” ×', () => {
+        state.catalogQuery = '';
+        state.page = 0;
+        catalog();
+      }),
+    );
+  }
+  paged(box, result);
+}
+async function analysis() {
+  const result = await api('gaps', { ...filters(), gap: state.gap, page: state.page }, 'view');
+  if (!result || state.tab !== 'gap') return;
+  merge('list', result.nodes);
+  const box = $('analysis');
+  box.replaceChildren(el('h2', '', '盲区分析'));
+  const types = {
+    reading_gap: '引文缺口',
+    knowledge_gap: '学习盲区',
+    review: '待精校',
+    match: '待匹配',
+  };
+  const desc = {
+    reading_gap:
+      '虚引用的图内入度至少为 2。图内计数包括已导入的引文快照，按来自本地实体的引用数优先排序。',
+    knowledge_gap: '累计阅读至少 ' + data.theta + ' 次，且一跳内没有主库笔记相连的书库节点。',
+    review: '达到阅读阈值或手动置顶，仍需回看原页并校对公式的草稿。',
+    match: '存在不确定的本地候选。打开详情查看，人工确认后再归并。',
+  };
+  const total = el('div', 'total');
+  box.append(total);
+  for (const [id, title] of Object.entries(types)) {
+    const b = button(state.gap === id ? 'active' : '', title, () => {
+      state.gap = id;
+      state.page = 0;
+      analysis();
+    });
+    b.append(el('b', '', fmt(result.counts[id])));
+    total.append(b);
+  }
+  box.append(el('p', '', desc[state.gap]));
+  paged(box, result, (i) => {
+    const n = N[i];
+    return n.a === 'stub'
+      ? '图内被引 ' +
+          (n.inc || 0) +
+          ' · 本地来源 ' +
+          (n.local || 0) +
+          ' · ' +
+          (n.doi || n.oa || n.year || '')
+      : src(i) + ' · 阅读 ' + n.h + ' 次';
+  });
+}
+let selectedRow = 0,
+  found = [],
+  timer;
+function dismiss() {
+  cancel('search');
+  clearTimeout(timer);
+  $('results').hidden = true;
+  found = [];
+}
+async function lookup() {
+  const q = $('query').value.trim(),
+    box = $('results');
+  if (!q) {
+    dismiss();
+    return;
+  }
+  const queryResult = await api('search', { q });
+  if (!queryResult || $('query').value.trim() !== q) return;
+  merge('search', queryResult.nodes);
+  selectedRow = 0;
+  box.hidden = false;
+  box.replaceChildren();
+  found = queryResult.ids;
+  found.forEach((i, j) => {
+    const b = row(i, null, () => choose(i));
+    if (!j) b.classList.add('focus');
+    box.append(b);
+  });
+  if (queryResult.total)
+    box.prepend(
+      button('action', '查看全部 ' + fmt(queryResult.total) + ' 项 →', () => {
+        state.catalogQuery = q;
+        state.filter = 'all';
+        state.sources = new Set(Object.keys(S));
+        state.temps = new Set(Object.keys(temperatures));
+        state.stubs = true;
+        dismiss();
+        $('query').value = '';
+        tab('list');
+      }),
+    );
+  else box.append(el('p', '', '没有匹配。可尝试缩短标题或输入 DOI。'));
+  box.scrollTop = 0;
+}
+function choose(i) {
+  dismiss();
+  $('query').value = '';
+  $('query').blur();
+  focusNode(i);
+}
+$('query').oninput = () => {
+  dismiss();
+  clearTimeout(timer);
+  timer = setTimeout(lookup, 90);
+};
+$('query').onfocus = lookup;
+$('query').onkeydown = async (e) => {
+  if (e.isComposing) return;
+  if (e.key === 'Enter') {
+    clearTimeout(timer);
+    if (!found.length) await lookup();
+    if (found.length) choose(found[selectedRow]);
+  }
+  if (['ArrowUp', 'ArrowDown'].includes(e.key) && found.length) {
+    e.preventDefault();
+    const rows = $('results').querySelectorAll('.row');
+    rows[selectedRow].classList.remove('focus');
+    selectedRow = (selectedRow + (e.key === 'ArrowDown' ? 1 : -1) + found.length) % found.length;
+    rows[selectedRow].classList.add('focus');
+    rows[selectedRow].scrollIntoView({ block: 'nearest' });
+  }
+};
+document.addEventListener('pointerdown', (e) => {
+  if (!$('searchBox').contains(e.target)) dismiss();
+});
+document.addEventListener('keydown', (e) => {
+  if ($('discover').open) return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    $('query').focus();
+  }
+  if (e.key === 'Escape') {
+    if (!$('results').hidden) {
+      dismiss();
+      $('query').blur();
+    } else if (!$('help').open) {
+      closeDetail();
+      $('side').classList.remove('visible');
+    }
+  }
+});
+function help() {
+  const box = $('helpText');
+  box.replaceChildren(el('h2', '', '本地知识星图'));
+  const part = (title, body) => box.append(el('h3', '', title), el('p', '', body));
+  part(
+    '操作',
+    '滚轮缩放，拖动画布或节点。单击查看证据，双击展开邻域。Ctrl K 在全部图层搜索标题、别名、作者与标识。点击结果会开启目标图层。',
+  );
+  part(
+    '显示范围',
+    '主干展示连接样本。全景按来源分区，每个点代表最多 100 条记录，点击可逐页浏览。邻域按跳数与优先级展开，最多显示 ' +
+      state.limit +
+      ' 个节点。资料索引可分页浏览全部节点。关系开关控制连线和邻域扩展。',
+  );
+  for (const s of Object.values(S)) {
+    const f = s.files;
+    if (f.record)
+      box.append(el('p', '', s.name + ' · ' + f.record + ' 条书目，' + f.pdf + ' 个 PDF 附件'));
+  }
+  part(
+    '图例',
+    '颜色代表来源，大小代表当前连接数。空心、半实心、实心分别表示冷、温、热或已核验。虚线空心圆代表未入库文献。箭头从引用方指向被引方。',
+  );
+  part(
+    '最近清点',
+    data.time +
+      ' · 本地 SQLite 只读查询。清点后刷新页面即可。主库笔记按个人来源加权，状态不代表所有内容都经过事实核查。',
+  );
+  const text = {
+    need_manual_toc: '份待补目录',
+    online_only: '本仅在线',
+    source_offline: '源离线',
+    attachment_unavailable: '附件不可用',
+  };
+  for (const w of data.warnings)
+    box.append(
+      el('p', '', name(w.source) + '  ·  ' + (w.count || '') + (text[w.warning] || w.warning)),
+    );
+  for (const s of data.snapshots)
+    part(
+      'OpenAlex · ' + s.center,
+      s.created_at +
+        ' · ' +
+        s.nodes +
+        ' 个节点，' +
+        s.edges +
+        ' 条引文。每方向上限 ' +
+        (s.scope.limit_per_direction || '未知') +
+        '，非完整网络。' +
+        (s.scope.errors || []).join(' '),
+    );
+  $('help').showModal();
+}
+$('info').onclick = $('guide').onclick = help;
+$('closeHelp').onclick = () => $('help').close();
+tab('map');
+if (data.focus.length) detail(data.focus[0]);
+
+for (const area of document.querySelectorAll('[inert]')) area.inert = false;
+if ($('query').value) lookup();

@@ -1,0 +1,91 @@
+{
+  "theta": 2,
+  "low": 0.65,
+  "high": 0.9,
+  "kappa": 60,
+  "beta": [0.65, 1.0, 0.65],
+  "radius": 1,
+  "limit": 250,
+  "e5": {
+    "model": ".models/multilingual-e5-small/model_quantized.onnx",
+    "tokenizer": ".models/multilingual-e5-small/tokenizer.json"
+  },
+  "exclude_pdf_pattern": "习题|全题分析|试题|试卷|评分稿|好题汇总|题目版|题目动机|辅导例题|short[- ]answer|solution( manual)?[.]pdf$|problem set|模拟卷|真题",
+  "sources": [
+    {
+      "id": "main",
+      "name": "主知识库",
+      "type": "vault",
+      "root": "../..",
+      "trust": "primary",
+      "writable": 1,
+      "weight": 1,
+      "exclude": [
+        "Skills",
+        "Attachments",
+        "AGENTS.md",
+        "SKILL.md"
+      ]
+    },
+    {
+      "id": "lectures",
+      "name": "Lectures 讲义",
+      "type": "pdf_library",
+      "root": "~/iCloudDrive/Lectures",
+      "trust": "source",
+      "writable": 0,
+      "weight": 1
+    },
+    {
+      "id": "icloud",
+      "name": "iCloud 书籍",
+      "type": "pdf_library",
+      "root": "~/iCloudDrive/Books",
+      "trust": "source",
+      "writable": 0,
+      "weight": 1
+    },
+    {
+      "id": "papers",
+      "name": "iCloud 论文",
+      "type": "pdf_library",
+      "root": "~/iCloudDrive/Papers",
+      "trust": "source",
+      "writable": 0,
+      "weight": 1
+    },
+    {
+      "id": "zotero",
+      "name": "Zotero 论文",
+      "type": "pdf_library",
+      "adapter": "zotero",
+      "root": "~/Zotero",
+      "library": 1,
+      "trust": "source",
+      "writable": 0,
+      "weight": 1
+    },
+    {
+      "id": "books",
+      "name": "库内 PDF",
+      "type": "pdf_library",
+      "root": "../..",
+      "trust": "source",
+      "writable": 0,
+      "weight": 1,
+      "exclude": [
+        "Skills"
+      ]
+    },
+    {
+      "id": "shared_vault",
+      "name": "外部共享库",
+      "type": "vault",
+      "root": "/path/to/shared-vault",
+      "trust": "external",
+      "writable": 0,
+      "weight": 0.9,
+      "enabled": false
+    }
+  ]
+}

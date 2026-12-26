@@ -1,0 +1,67 @@
+# =====================================================================
+# Vault Atlas (.gitignore)
+# =====================================================================
+
+# --- Runtime databases & WAL sidecars (contain private paths/metadata) ---
+*.sqlite
+*.sqlite*
+*.db
+*.db-wal
+*.db-shm
+
+# --- Local configuration (contains machine paths and personal exclude rules) ---
+sources.json
+sources.local.json
+*.local.json
+!sources.example.json
+
+# --- Local generated index, caches & launchpad ---
+inventory.json
+inventory.*.json
+graph.html
+.book_cache/
+
+# --- Private user data, reading list & derived title vector index ---
+.private/
+
+# --- Local ML / embedding model weights ---
+.models/
+
+# --- Secrets & local environment variables (e.g. OPENALEX_API_KEY) ---
+.env
+.env.*
+!.env.example
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# --- Node / Playwright / browser regression artifacts ---
+node_modules/
+tests/screenshots/
+test-results/
+playwright-report/
+
+# --- Temporary, log & backup files ---
+*.tmp
+*.temp
+*.bak
+*.orig
+*.log
+*.swp
+*.swo
+*~
+
+# --- OS & IDE metadata ---
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/

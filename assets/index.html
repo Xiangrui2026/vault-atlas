@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>知识星图 · Vault Atlas</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header inert>
+  <div class="brand"><button id="menu" aria-label="来源与筛选"></button>
+    <svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true">
+    <g stroke="#78e2db" stroke-width="1.5" fill="none" transform="rotate(-37 18 18)">
+    <ellipse cx="18" cy="18" rx="17" ry="7"/><ellipse cx="18" cy="18" rx="7" ry="17"/></g>
+    <circle cx="18" cy="18" r="3.3" fill="#b6fff1"/><circle cx="31" cy="9" r="3" fill="#91f9df"/>
+    </svg><strong>知识星图</strong><small>ATLAS</small>
+  </div>
+  <nav><button id="mapTab">关系图谱</button><button id="listTab">资料索引</button><button id="gapTab">盲区分析</button></nav>
+  <div id="searchBox"><span id="glass"></span><input id="query" type="search" placeholder="搜索笔记、章节、DOI…" autocomplete="off" aria-label="搜索全库"><kbd>Ctrl K</kbd><div id="results" hidden></div></div>
+  <div class="headerTools"><button id="basket">待入库</button><button id="info" title="查看清点时间、覆盖范围与操作帮助"><i></i>本地服务</button></div>
+</header>
+<main inert>
+  <aside id="side">
+    <div class="numbers"><div><small>节点总数</small><b id="numN"></b></div><div><small>关系总数</small><b id="numE"></b></div></div>
+    <section><h3>来源图层<button id="all">全部开启</button></h3><div id="sources"></div></section>
+    <section><h3>关系类型<button id="resetLinks">重置</button></h3><div id="relations"></div></section>
+    <section><h3>阅读状态</h3><div id="states"></div><button id="stubs" class="layer stub" aria-pressed="true"><i class="dot"></i>虚引用<small></small><i class="switch"></i></button></section>
+    <footer><span id="time"></span><button id="guide" title="操作指南" aria-label="操作指南">?</button></footer>
+  </aside>
+  <div id="workspace">
+    <div id="map">
+      <canvas id="sky" tabindex="0" aria-label="知识图谱，使用搜索框定位节点或切换至资料索引查看列表"></canvas>
+      <div id="topBar">
+        <div id="views" class="bar"><button data-view="trunk">主干</button><button data-view="overview">全景</button><button data-view="ego">邻域</button><button data-view="papers">引文</button></div>
+        <div class="bar" id="hops"><button data-radius="1">1 跳</button><button data-radius="2">2 跳</button></div>
+        <button class="bar" id="back">返回</button>
+      </div>
+      <div id="hint" hidden></div>
+      <div id="tools" class="bar"><button id="minus" aria-label="缩小" title="缩小"></button><button id="pct" title="恢复 100%"></button><button id="plus" aria-label="放大" title="放大"></button><span></span><button id="fit" title="居中适配" aria-label="居中适配"></button><button id="labels" title="显示或隐藏标签" aria-label="切换标签"></button></div>
+      <div id="counter">正在读取本地索引…</div>
+      <div id="empty" hidden>当前筛选下没有可见节点<button id="clear">重置筛选</button></div>
+    </div>
+    <section id="catalog" hidden></section>
+    <section id="analysis" hidden></section>
+    <aside id="detail" hidden></aside>
+  </div>
+</main>
+<dialog id="help"><button id="closeHelp" class="close" aria-label="关闭">×</button><div id="helpText"></div></dialog>
+<div id="notice" hidden role="status"></div>
+<dialog id="discover" aria-labelledby="discoverTitle">
+<div class="modalHead"><button class="close" id="closeDiscover" aria-label="关闭">×</button>
+<div class="overline" id="sourceLabel">OPENALEX</div><h2 id="discoverTitle"></h2>
+<div id="discoverTabs" class="line"></div></div>
+<div id="discoverBody"></div><div id="discoverFoot"></div></dialog>
+<script type="module" src="/app.js"></script>
+</body></html>

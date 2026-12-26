@@ -1,0 +1,365 @@
+'use strict';
+const $ = (id) => document.getElementById(id);
+const requests = new Map(),
+  pools = new Map();
+const N = Object.create(null);
+function merge(scope, rows = []) {
+  pools.set(scope, rows);
+  const alive = new Set();
+  for (const group of pools.values()) for (const n of group) alive.add(n.u);
+  for (const key of Object.keys(N)) if (!alive.has(key)) delete N[key];
+  for (const n of rows) N[n.u] = n;
+}
+function notify(text, failure = false) {
+  const box = $('notice');
+  box.hidden = false;
+  box.textContent = text;
+  box.classList.toggle('error', failure);
+  clearTimeout(notify.timer);
+  notify.timer = setTimeout(() => (box.hidden = true), failure ? 6500 : 2600);
+}
+function cancel(slot) {
+  requests.get(slot)?.abort();
+  requests.delete(slot);
+}
+async function api(route, body = {}, slot = route) {
+  cancel(slot);
+  const control = new AbortController();
+  requests.set(slot, control);
+  try {
+    const res = await fetch('/api/' + route, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Vault-Atlas': '1' },
+      body: JSON.stringify(body),
+      signal: control.signal,
+    });
+    const result = await res.json();
+    if (!res.ok) throw new Error(result.error || '查询失败');
+    return control.signal.aborted ? null : result;
+  } catch (e) {
+    if (!control.signal.aborted) {
+      const message =
+        e.name === 'TypeError' ? '本地服务未连接，请双击「打开知识图谱.cmd」。' : e.message;
+      if (route === 'discover' || route === 'queue') throw new Error(message);
+      notify(message, true);
+    }
+    return null;
+  } finally {
+    if (requests.get(slot) === control) requests.delete(slot);
+  }
+}
+const data = await api('init');
+if (!data) throw new Error('无法连接知识库');
+const S = data.sources;
+data.focus = data.options.focus || [];
+const count = Object.fromEntries(Object.entries(S).map(([k, v]) => [k, v.count]));
+let adj = Object.create(null);
+const uid = (i) => i;
+const filters = () => ({
+  sources: [...state.sources],
+  temps: [...state.temps],
+  rels: [...state.rels],
+  stubs: state.stubs,
+});
+const fmt = (n) => Number(n).toLocaleString('en-US');
+const colors = {
+  main: '#55dfcc',
+  zotero: '#af98ff',
+  icloud: '#65a9ff',
+  papers: '#65cedf',
+  lectures: '#ff92ad',
+  books: '#e7c579',
+  refs: '#ffae68',
+};
+const rels = {
+  wikilink: '双链',
+  contains: '包含',
+  cites: '引用',
+  depends_on: '依赖',
+  equivalent: '等价',
+  generalizes: '推广',
+};
+const strokes = {
+  wikilink: '#54ccc3',
+  contains: '#72aaff',
+  cites: '#c19dfb',
+  depends_on: '#f38b9f',
+  equivalent: '#6adb98',
+  generalizes: '#f5c169',
+};
+const temperatures = { cold: '冷层', warm: '温层', hot: '热层', verified: '已核验' };
+const kinds = { note: '笔记', source: '文献', section: '章节', item: '条目', concept: '概念' };
+const color = (i) => colors[N[i].s] || '#87d8f4';
+const name = (s) => S[s].name;
+const src = (i) => name(N[i].s);
+const label = (i) =>
+  N[i].a === 'stub'
+    ? '虚引用'
+    : N[i].pdfs !== undefined
+      ? '书目'
+      : N[i].toc
+        ? 'PDF'
+        : N[i].page
+          ? '缓存页'
+          : kinds[N[i].k];
+const root = (i) => N[i].b ?? i;
+function el(tag, cls = '', text = '') {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  e.textContent = text;
+  return e;
+}
+function button(cls, text, fn) {
+  const e = el('button', cls, text);
+  e.onclick = fn;
+  return e;
+}
+function icon(id, d) {
+  $(id).innerHTML =
+    '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="' +
+    d +
+    '"/></svg>';
+}
+icon('glass', 'M20 20l-5-5 M17 10A7 7 0 1 1 3 10A7 7 0 0 1 17 10');
+icon('menu', 'M3 6h18 M3 12h18 M3 18h18');
+icon('minus', 'M5 12h14');
+icon('plus', 'M5 12h14 M12 5v14');
+icon('fit', 'M4 9V4h5 M15 4h5v5 M20 15v5h-5 M9 20H4v-5 M9 12h6 M12 9v6');
+icon('labels', 'M4 7V4h16v3 M12 4v16 M8 20h8');
+const opts = data.options;
+const state = {
+  tab: 'map',
+  view: data.focus.length ? 'focus' : 'trunk',
+  anchors: data.focus,
+  radius: opts.radius || 1,
+  limit: Math.min(500, opts.limit || 250),
+  sources: new Set(opts.sources || Object.keys(S)),
+  rels: new Set(opts.rels || Object.keys(rels)),
+  temps: new Set(Object.keys(temperatures)),
+  stubs: opts.stubs !== false,
+  selected: null,
+  labels: true,
+  page: 0,
+  filter: 'all',
+  gap: 'reading_gap',
+};
+if (opts.cold === false) state.temps.delete('cold');
+const historyStack = [];
+let shown = [],
+  edges = [],
+  hover = null,
+  lastFocus = null;
+let panorama = null;
+async function project() {
+  const view = state.view;
+  hover = null;
+  $('counter').textContent = '读取中…';
+  const pano = view === 'overview';
+  const result = await api(
+    pano ? 'panorama' : 'graph',
+    { ...filters(), view, focus: state.anchors, radius: state.radius, limit: state.limit },
+    'view',
+  );
+  if (!result || state.tab !== 'map') return;
+  cancel('tile');
+  merge('tile');
+  merge('map', result.nodes);
+  panorama = pano ? result : null;
+  shown = result.ids || [];
+  edges = (result.edges || []).map(([a, b, r]) => [shown[a], shown[b], r]);
+  adj = Object.create(null);
+  for (const i of shown) adj[i] = [];
+  for (const [a, b] of edges) {
+    adj[a].push([b]);
+    adj[b].push([a]);
+  }
+  const ids = new Set(shown);
+  $('empty').hidden = !!(pano ? result.total : shown.length);
+  $('counter').textContent = pano
+    ? '全景 · ' + fmt(result.total) + ' 个节点  ·  点击分区展开'
+    : '当前 ' +
+      fmt(shown.length) +
+      ' 个节点  ·  ' +
+      fmt(edges.length) +
+      ' 条关系' +
+      (shown.length >= state.limit ? '  ·  已达上限' : '');
+  $('hops').hidden = state.view === 'overview';
+  for (const b of $('views').children)
+    b.classList.toggle(
+      'active',
+      b.dataset.view === state.view || (state.view === 'focus' && b.dataset.view === 'ego'),
+    );
+  for (const b of $('hops').children)
+    b.classList.toggle('active', +b.dataset.radius === state.radius);
+  $('back').hidden = !historyStack.length;
+  if (state.selected !== null && !ids.has(state.selected) && !pano) closeDetail(false);
+  layout();
+}
+function refresh() {
+  cancel('view');
+  layers();
+  if (state.tab === 'map') project();
+  else if (state.tab === 'list') catalog();
+  else analysis();
+}
+function tab(id) {
+  cancel('view');
+  state.tab = id;
+  if (id !== 'list' && id !== 'gap') merge('list');
+  state.page = 0;
+  for (const [key, body] of [
+    ['map', 'map'],
+    ['list', 'catalog'],
+    ['gap', 'analysis'],
+  ]) {
+    $(key + 'Tab').classList.toggle('active', key === id);
+    $(body).hidden = key !== id;
+  }
+  $('side').classList.remove('visible');
+  closeDetail(false);
+  refresh();
+}
+function navigate(view, anchors = []) {
+  if (state.view !== view || view === 'focus' || state.tab !== 'map') {
+    historyStack.push({
+      view: state.view,
+      anchors: state.anchors,
+      radius: state.radius,
+      tab: state.tab,
+    });
+    if (historyStack.length > 40) historyStack.shift();
+  }
+  points = [];
+  lines = [];
+  hover = null;
+  panorama = null;
+  state.view = view;
+  state.anchors = anchors;
+  tab('map');
+}
+function focusNode(i) {
+  const n = N[i];
+  if (!n) {
+    state.sources.add(i.split(':')[0]);
+    state.temps = new Set(Object.keys(temperatures));
+    state.stubs = true;
+  } else {
+    state.sources.add(n.s);
+    state.temps.add(n.c);
+    if (n.a === 'stub') state.stubs = true;
+  }
+  navigate('focus', [i]);
+  detail(i);
+}
+$('back').onclick = () => {
+  const h = historyStack.pop();
+  if (h) {
+    points = [];
+    lines = [];
+    hover = null;
+    panorama = null;
+    Object.assign(state, h);
+    tab(h.tab);
+  }
+};
+for (const b of $('views').children) b.onclick = () => navigate(b.dataset.view);
+for (const b of $('hops').children)
+  b.onclick = () => {
+    state.radius = +b.dataset.radius;
+    if (state.selected !== null) focusNode(state.selected);
+    else if (state.view !== 'focus') navigate('ego');
+    else refresh();
+  };
+for (const id of ['map', 'list', 'gap']) $(id + 'Tab').onclick = () => tab(id);
+$('menu').onclick = () => $('side').classList.toggle('visible');
+function layers() {
+  const srcBox = $('sources');
+  srcBox.replaceChildren();
+  $('stubs').style.setProperty('--color', colors.refs);
+  $('stubs').setAttribute('aria-pressed', state.stubs);
+  $('stubs').classList.toggle('off', !state.stubs);
+  $('stubs').querySelector('small').textContent = fmt(data.stats.stubs);
+  const order = ['main', 'zotero', 'papers', 'icloud', 'lectures', 'books', 'refs'];
+  for (const sid of Object.keys(S).sort((a, b) => order.indexOf(a) - order.indexOf(b))) {
+    const on = state.sources.has(sid);
+    const b = button('layer' + (on ? '' : ' off') + (sid === 'refs' ? ' stub' : ''), '', () => {
+      if (on) state.sources.delete(sid);
+      else state.sources.add(sid);
+      state.page = 0;
+      refresh();
+    });
+    b.setAttribute('aria-pressed', on);
+    b.style.setProperty('--color', colors[sid] || '#91dcf7');
+    const f = S[sid].files;
+    const amount = f.note || f.record || f.pdf || count[sid] || 0;
+    b.title = [
+      f.note && f.note + ' 篇笔记',
+      f.record && f.record + ' 条书目',
+      f.pdf && f.pdf + ' 份 PDF',
+      fmt(count[sid] || 0) + ' 个节点',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    b.append(
+      el('i', 'dot'),
+      el('span', '', name(sid)),
+      el('small', '', fmt(amount)),
+      el('i', 'switch'),
+    );
+    srcBox.append(b);
+  }
+  function chips(id, set, items) {
+    $(id).replaceChildren();
+    for (const [key, title] of Object.entries(items)) {
+      const on = set.has(key);
+      const b = button('chip' + (on ? '' : ' off'), '', () => {
+        if (on) set.delete(key);
+        else set.add(key);
+        state.page = 0;
+        refresh();
+      });
+      b.setAttribute('aria-pressed', on);
+      const i = el('i');
+      i.style.setProperty('--color', strokes[key]);
+      if (id === 'states') {
+        i.className = 'round';
+        i.style.background =
+          key === 'cold'
+            ? 'none'
+            : key === 'warm'
+              ? 'linear-gradient(90deg,#a6c7e0 50%,transparent 50%)'
+              : key === 'hot'
+                ? '#a6c7e0'
+                : '#77e4d1';
+      }
+      b.append(i, title);
+      $(id).append(b);
+    }
+  }
+  chips('relations', state.rels, rels);
+  chips('states', state.temps, temperatures);
+}
+$('all').onclick = () => {
+  state.sources = new Set(Object.keys(S));
+  state.stubs = true;
+  refresh();
+};
+$('stubs').onclick = () => {
+  state.stubs = !state.stubs;
+  state.page = 0;
+  refresh();
+};
+$('resetLinks').onclick = () => {
+  state.rels = new Set(Object.keys(rels));
+  refresh();
+};
+$('clear').onclick = () => {
+  state.temps = new Set(Object.keys(temperatures));
+  state.rels = new Set(Object.keys(rels));
+  state.sources = new Set(Object.keys(S));
+  state.stubs = true;
+  navigate('trunk');
+};
+$('numN').textContent = fmt(data.stats.nodes);
+$('numE').textContent = fmt(data.stats.edges);
+$('time').textContent = '更新于 ' + data.time;
