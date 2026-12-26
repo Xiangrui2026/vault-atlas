@@ -9,6 +9,7 @@ description: 清点并增量更新个人知识库，按《复杂个人知识库�
 
 ## 清点与打开
 
+- **一句话全量刷新**（用户说“刷新所有”“刷新图谱”“全量同步”“全部刷新”时触发）：按顺序执行① `python -X utf8 -B scripts/kb.py inventory --embed-titles`（扫描全部启用源并同步刷新 `.private/title_index/` 标题向量索引；若沙盒内 `zotero` 或 `iCloudDrive` 报权限离线/受限，仅对该单条命令提权执行，不得误判为文件缺失）；② `python -X utf8 -B scripts/kb.py status` 核对节点、边与失效页状态；③ 简洁汇报每源数量、新增/变更、`offline` 情况与 `title_index_stale` 状态，并提醒用户刷新本机图谱网页（如服务未开则执行 `open`）。
 - 用户说“清点”时直接运行 `python -X utf8 -B scripts/kb.py inventory`。它比对 [inventory.json](inventory.json)，扫描全部启用来源，同步差异、重算关系并更新 SQLite 图谱索引。加 `--embed-titles` 可在清点后同步刷新 `.private/title_index/` 标题向量索引，未加时返回 `title_index_stale` 提示。报告每源数量、新增、变更、移动、缺失、离线与待处理情况。具体路径从清单的 `changes` 读取。检查 `status` 的失效证据和待校对页面。清点无需改写笔记或 Zotero。
 - 打开图谱执行 `python -X utf8 -B scripts/kb.py open`，自动启动或复用只监听本机的服务并打开浏览器。没有数据库先清点。只需链接时执行 `serve` 后提供返回的本机 URL。也可以双击 [打开知识图谱.cmd](打开知识图谱.cmd) 或 [清点并打开.cmd](清点并打开.cmd)。`stop` 停止服务。旧 graph.html 只是入口，不再包含图谱快照。指定焦点先执行 `export --focus "UID" --radius 2`，再 `open`。`ego` 只输出 JSON。
 - 论文详情中的「相关论文」「我引用的」「引用我的」在点击时按页查询 OpenAlex，不写节点和引用边。只在点击「待入库」后将选中的公开书目写到技能目录 .private/reading-list.json。可复制给 GPT。网页操作本身不下载、不改 Zotero。
