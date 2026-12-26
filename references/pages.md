@@ -27,7 +27,7 @@
 
 1. 用 `kb read "book_uid" 241`。cold 会返回图像路径和 sha。用本地图像查看工具实际读图。warm 及以上优先读缓存。精确数值、充要条件、矩阵、化学结构与复杂下标加 `--precise`，草稿必须回到 PNG。跨页按需追加下一页，不能推断尚未读到的部分。
 2. 正常读图用 150 dpi，如 `kb render "book_uid" 241 --end 243`。密集页用 `kb render "book_uid" 241 --dpi 230`，220–250 dpi 仅允许单页。渲染和搜索不会人为累积命中。原 PDF 哈希不一致时立即清点，不复用旧缓存。
-3. 当次整理带 LaTeX 的 Markdown、条目与引文，运行 `kb commit "book_uid" 241 输入.json`。只读了一段时标清范围。条目 id 在页内唯一。from、to 可用本页条目代号，to 也可用已存在的全局 UID，跨库规范概念用 concept。默认候选边为 draft。示例展示字段结构，内容须以实际页为准。
+3. 当次整理带 LaTeX 的 Markdown、条目与引文，运行 `kb commit "book_uid" 241 输入.json`。只读了一段时标清范围。条目 id 在页内唯一。from、to 可用本页条目代号，to 也可用已存在的全局 UID，跨库规范概念用 concept。默认候选边为 draft。**语义边自动维护**：每次把冷页升温为 `warm` 前，先用 `kb search` / `search-titles` 查一遍本页核心概念、定理与方法是否已有对应的 `main:note`、`item`、`section` 或 `concept`；若有真实可核实的逻辑关系，必须在本次 `commit` 的 `edges` 中一并写入 1–3 条横向语义边（`depends_on` / `generalizes` / `equivalent` / `cites`）并写清 `context` 依据，避免只留下孤立的 `contains` 节点。没有真实关联时不要凑边。示例展示字段结构，内容须以实际页为准。
 
 ```json
 {
