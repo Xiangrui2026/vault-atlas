@@ -55,6 +55,16 @@ def options():
     p = sub.add_parser("toc-pack")
     p.add_argument("json")
     p.add_argument("--apply", action="store_true")
+    p = sub.add_parser("mineru", aliases=["mineru_page"])
+    p.add_argument("book")
+    p.add_argument("page", type=int)
+    p.add_argument("--end", type=int)
+    p.add_argument("--model", choices=["vlm", "pipeline"], dest="model_version")
+    p.add_argument("--lang", dest="language")
+    p.add_argument("--pin", action="store_true")
+    p.add_argument("--import-zip", help="导入从 mineru.net 下载的结果 ZIP（跳过上传）")
+    p.add_argument("--dry-run", action="store_true")
+    sub.add_parser("mineru-status")
     for cmd in ("show", "citations"):
         p = sub.add_parser(cmd)
         p.add_argument("uid")
@@ -252,6 +262,9 @@ def run(k, a):
                 for r in k.db.execute("SELECT source_id,node_type,count(*) FROM nodes GROUP BY 1,2")
             ],
             edges=dict(k.db.execute("SELECT rel,count(*) FROM edges GROUP BY rel")),
+            page_cache=dict(
+                k.db.execute("SELECT cache_status,count(*) FROM page_cache GROUP BY cache_status")
+            ),
             warnings=coverage(k, list(k.sources)),
             snapshots=[json.loads(r[0]) for r in k.db.execute("SELECT data FROM snapshots")],
             pending_review=[
@@ -265,6 +278,38 @@ def run(k, a):
             stale=k.one("SELECT count(*) FROM page_cache WHERE cache_status='stale'")[0],
             orphan_claims=k.one("SELECT count(*) FROM claims WHERE warning IS NOT NULL")[0],
         )
+    if cmd == "mineru-status":
+        import mineru
+
+        cfg = mineru.load_config(k)
+        return {
+            "mode": "cloud_only",
+            "base_url": cfg["base_url"],
+            "model_version": cfg["model_version"],
+            "language": cfg["language"],
+            "token_configured": cfg["token_configured"],
+            "config_path": cfg["config_path"],
+            "page_cache": dict(
+                k.db.execute("SELECT cache_status,count(*) FROM page_cache GROUP BY cache_status")
+            ),
+        }
+    if cmd == "mineru":
+        import mineru
+
+        result = mineru.run_mineru(
+            k,
+            a.book,
+            a.page,
+            end_page=a.end,
+            model_version=a.model_version,
+            language=a.language,
+            pin=a.pin,
+            import_zip=a.import_zip,
+            dry_run=a.dry_run,
+        )
+        if not a.dry_run:
+            reconcile(k)
+        return result
     if cmd == "search":
         return search(k, a.query, a.scopes, a.k, a.mode)
     if cmd == "search-titles":
@@ -393,6 +438,7 @@ def main():
         "expand": "read",
         "commit_page": "commit",
         "build_toc": "toc",
+        "mineru_page": "mineru",
         "add_citation": "cite",
         "export_graph": "export",
     }.get(a.cmd, a.cmd)
@@ -415,13 +461,16 @@ def main():
     if a.cmd != "open":
         readonly = a.cmd in (
             "status",
+            "mineru-status",
             "show",
             "search",
             "search-titles",
             "citations",
             "ego",
             "verify",
-        ) or (a.cmd in ("oa-sync", "oa-bibliography", "toc-pack") and not a.apply)
+        ) or (a.cmd in ("oa-sync", "oa-bibliography", "toc-pack") and not a.apply) or (
+            a.cmd == "mineru" and a.dry_run
+        )
         k = Store(readonly=readonly)
         try:
             result = run(k, a)

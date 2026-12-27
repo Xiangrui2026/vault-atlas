@@ -47,5 +47,10 @@
 }
 ```
 
-4. 命中达到 theta 或 `--pin` 时，检查 promotion_due。首次冷页置顶在 commit 时传 `"pin": true`。精转结果通过 `"status":"mineru"` 导入，核对完公式和关键条件后在 commit 中附 `"status":"verified"` 与具体 review。无实际精转或原页复核记录时保持草稿，`kb status` 可查待处理页。提交同页省略 items、edges、citations 时保留上版，显式空数组清除该组。缓存状态与关系状态分别维护。
+4. 命中达到 theta、`--pin`，或用户直接要求热层精转时，优先使用纯云端 **MinerU 热层流程**（不装本地模型）：
+   - 运行 `kb mineru-status` 检查 `MINERU_API_TOKEN`（环境变量或 `.private/mineru.json`）。
+   - 运行 `kb mineru "book_uid" 起始页 [--end 结束页] [--model vlm|pipeline] [--lang ch] [--pin]`（单次最多 5 页；也支持 `--import-zip 文件.zip` 导入从 `mineru.net` 手动下载的结果包）。
+   - 脚本会自动裁剪最小临时 PDF 上传至 `mineru.net/api/v4`，原始 `full.md` 与 `content_list.json` 备份到 `.book_cache/.../mineru_raw/`，切图归档到 `assets/`，经过确定性 Markdown/LaTeX 清洗（去页眉/页脚/孤立页码、统一 `$$...$$` / `$...$`、重写图片相对路径）后以 `"status": "mineru"` 写入 `hot` 层，并确保对应 150 dpi 原页 PNG 存在。
+   - **必须由读图 LLM 对照返回的原页 PNG 检查公式、符号、条件与切图**；核验通过后在 `kb commit` 中传 `"status": "verified"` 与具体 `review`（同时按需补 `items` / `edges`）。无实际复核记录时保持 `mineru`（`hot`），禁止盲升 `verified`。
+   - 已有 `verified` 页禁止被 MinerU 降级覆盖。提交同页省略 items、edges、citations 时保留上版，显式空数组清除该组。缓存状态与关系状态分别维护。
 5. 缓存在 `.book_cache/源/书籍标识摘要/内容摘要/`。相同相对路径替换 PDF 时旧页失效并隔离，保留历史转写。提交后刷新本机网页。

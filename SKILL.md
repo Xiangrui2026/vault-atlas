@@ -23,7 +23,7 @@ description: 清点并增量更新个人知识库，按《复杂个人知识库�
 ## 查询与读图
 
 1. 默认先用 `search "术语"` 检索全部启用源，按 main、external、pdf 分组；需要跨语种或按主题大范围定位冷层书目与目录章节时，用 `search-titles "主题" [--kind all|note|source|section] [--sources ...] [-k 10] [--mode hybrid|vector|bm25] [--flat]`（先经冷层标题/目录索引锁定书籍与章节，再按需 `read` + `commit` 升温到温/热层，无需整书 OCR）。引用时注明来源、原文或草稿状态、章节、PDF 页和已校准的印刷页。未覆盖目录和离线源要明确说明。对记号和个人理解优先参考主库笔记。
-2. 用 `show "UID"` 读元数据、直接关系和证据。处理 PDF 时遵循 [按需读图协议](references/pages.md)。先定位章节，冷页执行 `read "book_uid" 页码` 并实际看 PNG，当次即用 `commit` 写草稿与条目。精确问题加 `--precise`。达到阈值或置顶时核验原页或导入可靠精转结果，禁止把命中次数作为核验依据。
+2. 用 `show "UID"` 读元数据、直接关系和证据。处理 PDF 时遵循 [按需读图协议](references/pages.md)。先定位章节：常规页执行 `read "book_uid" 页码` 并看 PNG 后 `commit` 写 `draft → warm`；需要**热层精转**（命中达阈值、`pin`、多图/化学结构/密集公式或用户要求精转）时，直接运行纯云端 `mineru "book_uid" 页码 [--end N]`（先用 `mineru-status` 确认 Token；离线导入用 `--import-zip`），再由读图 LLM 对照原页 PNG 检查并 `commit` 升 `verified`。禁止把命中次数作为核验依据。
 3. `ego --focus "UID" --radius 2` 抽取有界邻域。用 `--rels depends_on generalizes` 等限定关系。沿有向边追踪前置条件，区分引用事实、语义关系和待核验草稿。学习盲区与引文缺口按定义计算，不据此断言用户没有学过。
 4. 查论文、分析上下游或引文缺口时使用 [引文与 OpenAlex](references/citations.md)。有本地书目和有全文分开报告。按任务查询已选定的公开标识，未经授权不提交整库阅读清单。不得把相关论文推荐当作引文。
 5. 本技能不写正式笔记。用户明确要求提炼写回时，另按 Vault 的 AGENTS.md 核对原图、链接、符号、标签与格式，并逐篇报告修改。
@@ -39,6 +39,11 @@ description: 清点并增量更新个人知识库，按《复杂个人知识库�
 - **严禁偷懒只查目录就交差**：用户要求“总结内容/技巧/框架/理论”且点名从知识库/书中查找时，**不能**停留在 `kb.sqlite` 目录索引（TOC）或书名列表就开始靠先验知识拼回答。必须至少对最核心的 1–2 本书/讲义渲染并**实际读图核对关键定义、定理、公式与例题页**（`kb.py read` → `read_file` 看 PNG），并在总结中逐条标出原书页码与式号。
 - **严禁把“仅目录定位”含糊包装成“已读书”**：结尾的「核对范围说明」必须分开列出：(1) 已全文读取的 Markdown 笔记；(2) 已实际渲染读图核对的 PDF 书名与具体页码；(3) 仅从目录定位、未读正文的书。若某部分确实因篇幅太大只抽读了关键页，直接如实说清。
 - **`read` 看图后必须当次 `commit` 落库**：每次调用 `kb.py read` 并通过 `read_file` 看完 PNG 后，**当次必须立刻调用 `kb.py commit`**（格式见 `references/pages.md`）写入 `draft → warm` 草稿与条目，严禁“只读不提交”导致 `page_cache` 温层长期为空。
+- **自动 `warm → hot`（纯云端 MinerU）与 `verified` 闭环**：用户平时随便查书或让 AI 整理知识时，无需用户额外提醒：
+  1. 若 `kb.py read` / `commit` 返回 `promotion_due: true`（`hit_count >= theta` 或 `pin`），或当前页含**复杂公式、矩阵、表格、化学结构/插图**需要干净排版与切图，先执行 `kb.py mineru-status`：
+     - 若 `token_configured: true`，**自动**运行 `kb.py mineru "book_uid" 起始页 [--end 结束页]`（单次 ≤ 5 页，纯云端 `mineru.net`，不装本地模型），脚本会裁剪送检、备份 `mineru_raw/`、归档切图到 `assets/`、清洗 Markdown/LaTeX 并写入 `status: mineru`（**`hot`**）；随后**必须**用 `read_file` 对照返回的原页 PNG 检查公式/条件/切图，核对通过后再 `kb.py commit` 传 `"status": "verified"` 与具体 `review`（已有 `verified` 页禁止被 MinerU 覆盖）。
+     - 若 `token_configured: false`，当次先继续走温层看图 `commit` 完成回答，不阻塞任务，但在回复末尾顺手提示一次配置 `MINERU_API_TOKEN`（环境变量或 `.private/mineru.json`）。
+  2. **网页端自动同步**：每次 `kb.py commit` / `kb.py mineru` 结束时，底层 `Store.flush()` 会**自动执行 `web_index.refresh()` 更新 `web_rank`**，所以图谱节点状态（`cold → warm → hot → verified`）、盲区标记和新增语义边会**直接写入 `kb.sqlite` 并反映在本机网页 `http://127.0.0.1:17861/`**，无需重跑全量 `inventory` 或重启服务（浏览器刷新即可看到；若服务未开且用户想查看变化，可执行 `kb.py open`）。
 - **生成 `warm` 条目时必须自动维护横向语义边（防止图谱全是散点）**：每次 `kb.py commit` 写入新 `item` 前，先用 `kb.py search`（或 `search-titles`）按本页核心概念/定理/方法检索已有 `main:note`、`item`、`section` 与 `concept` UID。只要存在真实、可核实的关系，就在 `commit` JSON 的 `edges` 里主动补齐 1–3 条横向语义边（`depends_on` 依赖前置、`generalizes` 推广特例、`equivalent` 跨书/跨笔记等价、`cites` 显式引用），优先把新 `item` 挂到主库笔记或跨页规范 `concept` 上；确实无真实关联时允许留空，严禁为凑连线强行乱连。所有由 AI 推断的跨页语义边默认保持 `draft`，经原页核对后才升为 `verified`。
 - **沙盒内 `zotero` 报 `source_offline` 先查权限**：`~/Zotero/zotero.sqlite` 在沙盒内无读取权限，`inventory` 在沙盒里运行会把 `zotero` 标成 `source_offline`（旧节点仍保留在 `kb.sqlite`）。确认恢复需提权运行 `kb.py inventory --source zotero`；若只查单源不刷新向量索引，会返回 `title_index_stale: true`。
 - **经 Zotero Connector 入库必须显式指定分类**：调用 `POST http://127.0.0.1:23119/connector/saveItems` 默认会塞进桌面端当时选中或最近的分类，极易放错。正确流程是：先 `POST /connector/getSelectedCollection` 读取 `targets`（如 `"C10"` = `AI`），执行 `saveItems`（及 `saveAttachment`）后，**必须用同一 `sessionID` 调用 `POST /connector/updateSession`**（`{"sessionID": "...", "target": "Cxx"}`）把条目移入正确分类，最后用只读快照校验 `collectionItems`。
