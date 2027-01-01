@@ -308,6 +308,53 @@ class Handler(BaseHTTPRequestHandler):
             from discovery import discover, queue
 
             result = (discover if route == "discover" else queue)(opt)
+        elif route == "citation-context":
+            import citation_context
+
+            uid = opt.get("uid")
+            force = opt.get("force", False)
+            if not isinstance(uid, str) or not uid.strip() or len(uid) > 300:
+                raise ValueError("缺少有效的 uid 参数")
+            if not isinstance(force, bool):
+                raise ValueError("force 必须为布尔值")
+            k = Store(readonly=True)
+            try:
+                k.db.execute("PRAGMA query_only=ON")
+                result = citation_context.fetch_citation_context(
+                    k, uid, force=force, allow_write=False
+                )
+            finally:
+                k.db.close()
+            if result.get("ok") and not result.get("cached"):
+                with _WRITE_LOCK:
+                    kw = Store(readonly=False)
+                    try:
+                        citation_context.save_citation_context(
+                            kw,
+                            result["doi"],
+                            result["references"],
+                            result["citations"],
+                            result["fetched_at"],
+                            result["source"],
+                        )
+                        kw.db.commit()
+                    finally:
+                        kw.db.close()
+        elif route == "similar-papers":
+            import citation_context
+
+            uid = opt.get("uid")
+            limit = opt.get("limit", 15)
+            if not isinstance(uid, str) or not uid.strip() or len(uid) > 300:
+                raise ValueError("缺少有效的 uid 参数")
+            if type(limit) is not int or not 1 <= limit <= 25:
+                raise ValueError("limit 必须为 1–25 的整数")
+            k = Store(readonly=True)
+            try:
+                k.db.execute("PRAGMA query_only=ON")
+                result = citation_context.fetch_similar_papers(k, uid, limit=limit)
+            finally:
+                k.db.close()
         elif route in (
             "zotero-sync",
             "zotero-domain-edit",

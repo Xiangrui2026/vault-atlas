@@ -34,8 +34,13 @@ function row(i, subtitle, fn = () => focusNode(i), tag = true) {
   r.title = n.t;
   return r;
 }
+function safeHttpUrl(u) {
+  return typeof u === 'string' && /^https?:\/\//i.test(u.trim()) ? u.trim() : '';
+}
 function closeDetail(refit = true) {
   cancel('detail');
+  cancel('citctx');
+  cancel('similar');
   merge('detail');
   if ($('detail').hidden) return;
   $('detail').hidden = true;
@@ -223,6 +228,8 @@ function renderDomainBoard() {
   box.append(grid);
 }
 async function detail(i) {
+  cancel('citctx');
+  cancel('similar');
   const result = await api('detail', { uid: i }, 'detail');
   if (!result) return;
   merge('detail', result.nodes);
@@ -595,6 +602,351 @@ async function detail(i) {
     }),
   );
   box.append(actions);
+
+  // On-demand scholarly enrichment panels (Citation Context & Similar Papers)
+  const isPaperNode =
+    n.s === 'zotero' || Boolean(n.doi) || Boolean(n.oa) || (n.k === 'source' && n.s === 'refs');
+  if (isPaperNode) {
+    const enrichRow = el('div', 'paper-enrich-actions');
+    const enrichPanel = el('section', 'enrich-panel');
+    enrichPanel.hidden = true;
+
+    let activeEnrich = null;
+    let cachedCitRes = null;
+    let cachedSimRes = null;
+    let citFilter = 'all';
+
+    const INTENT_LABELS = {
+      methodology: '方法',
+      background: '背景',
+      result: '结果',
+    };
+
+    const citBtn = button('action enrich-trigger', '查引用上下文', () => {
+      if (activeEnrich === 'citctx' && !enrichPanel.hidden) {
+        enrichPanel.hidden = true;
+        activeEnrich = null;
+        citBtn.classList.remove('active');
+        return;
+      }
+      activeEnrich = 'citctx';
+      citBtn.classList.add('active');
+      simBtn.classList.remove('active');
+      enrichPanel.hidden = false;
+      if (cachedCitRes) renderCitationContext(cachedCitRes);
+      else loadCitationContext(false);
+    });
+
+    const simBtn = button('action enrich-trigger', '找相似论文', () => {
+      if (activeEnrich === 'similar' && !enrichPanel.hidden) {
+        enrichPanel.hidden = true;
+        activeEnrich = null;
+        simBtn.classList.remove('active');
+        return;
+      }
+      activeEnrich = 'similar';
+      simBtn.classList.add('active');
+      citBtn.classList.remove('active');
+      enrichPanel.hidden = false;
+      if (cachedSimRes) renderSimilarPapers(cachedSimRes);
+      else loadSimilarPapers();
+    });
+
+    enrichRow.append(citBtn, simBtn);
+    box.append(enrichRow, enrichPanel);
+
+    function showEnrichBanner(kind, message, retryFn = null) {
+      enrichPanel.replaceChildren();
+      const banner = el('div', 'enrich-banner ' + kind);
+      banner.append(el('span', '', message));
+      if (retryFn) {
+        banner.append(button('action enrich-retry', '重试', retryFn));
+      }
+      enrichPanel.append(banner);
+    }
+
+    async function loadCitationContext(force = false) {
+      enrichPanel.replaceChildren(
+        el('div', 'enrich-loading', force ? '正在强制刷新引用上下文…' : '正在查询 Semantic Scholar 引用上下文…'),
+      );
+      const payload = force ? { uid: n.u, force: true } : { uid: n.u };
+      const res = await api('citation-context', payload, 'citctx');
+      if (state.selected !== i || activeEnrich !== 'citctx') return;
+      if (!res) {
+        showEnrichBanner('warn', '无法获取引用上下文，请检查本地服务或网络连接。', () =>
+          loadCitationContext(force),
+        );
+        return;
+      }
+      if (!res.ok) {
+        if (res.no_doi) {
+          showEnrichBanner('muted', res.error || '该文献暂无 DOI，无法查询 Semantic Scholar 引用上下文。');
+        } else if (res.rate_limited) {
+          showEnrichBanner(
+            'warn',
+            res.error || 'Semantic Scholar 请求触发限流 (429)，请稍后再试。',
+            () => loadCitationContext(force),
+          );
+        } else if (res.not_found) {
+          showEnrichBanner('muted', res.error || 'Semantic Scholar 暂未收录该文献。');
+        } else {
+          showEnrichBanner('warn', res.error || '查询引用上下文失败，请稍后重试。', () =>
+            loadCitationContext(force),
+          );
+        }
+        return;
+      }
+      cachedCitRes = res;
+      renderCitationContext(res);
+    }
+
+    function renderCitationContext(res) {
+      enrichPanel.replaceChildren();
+      const head = el('div', 'enrich-head');
+      const titleGroup = el('div', 'enrich-head-left');
+      titleGroup.append(
+        el('strong', '', '引用上下文'),
+        el(
+          'span',
+          'enrich-badge ' + (res.cached ? 'cached' : 'live'),
+          res.cached ? '本地缓存' : 'Semantic Scholar 实时',
+        ),
+      );
+      const refreshBtn = button('action enrich-refresh', '刷新', () => {
+        cachedCitRes = null;
+        loadCitationContext(true);
+      });
+      refreshBtn.title = '绕过缓存重新从 Semantic Scholar 拉取';
+      head.append(titleGroup, refreshBtn);
+      enrichPanel.append(head);
+
+      const citations = (res.citations || []).map((item) => ({ ...item, _dir: 'citations' }));
+      const references = (res.references || []).map((item) => ({ ...item, _dir: 'references' }));
+      const allItems = [...citations, ...references];
+      const influentialCount = allItems.filter((item) => item.is_influential).length;
+
+      const filterDefs = [
+        ['all', '全部', allItems.length],
+        ['citations', '被引 (Citations)', citations.length],
+        ['references', '参考 (References)', references.length],
+        ['influential', '仅实质影响', influentialCount],
+      ];
+      const filterBar = el('div', 'enrich-filters');
+      for (const [key, lbl, cnt] of filterDefs) {
+        const pill = button(
+          'choice enrich-pill' + (citFilter === key ? ' active' : ''),
+          lbl + ' ' + fmt(cnt),
+          () => {
+            citFilter = key;
+            renderCitationContext(res);
+          },
+        );
+        filterBar.append(pill);
+      }
+      enrichPanel.append(filterBar);
+
+      const filtered = allItems.filter((item) => {
+        if (citFilter === 'citations') return item._dir === 'citations';
+        if (citFilter === 'references') return item._dir === 'references';
+        if (citFilter === 'influential') return Boolean(item.is_influential);
+        return true;
+      });
+
+      const listEl = el('div', 'enrich-list');
+      if (!filtered.length) {
+        listEl.append(el('div', 'enrich-empty', '当前筛选条件下暂无引用上下文记录。'));
+        enrichPanel.append(listEl);
+        return;
+      }
+
+      for (const item of filtered) {
+        const card = el('article', 'ctx-item' + (item.is_influential ? ' influential' : ''));
+        const itemHead = el('div', 'ctx-head');
+        const titleText = item.title || '(无题名)';
+        if (item.in_library && item.local_uid) {
+          const titleBtn = button('ctx-title local', titleText, () => focusNode(item.local_uid));
+          titleBtn.title = '跳转到库内文献节点';
+          itemHead.append(titleBtn);
+        } else {
+          const safeUrl = safeHttpUrl(item.url);
+          if (safeUrl) {
+            const a = el('a', 'ctx-title', titleText);
+            a.href = safeUrl;
+            a.target = '_blank';
+            a.rel = 'noopener noreferrer';
+            itemHead.append(a);
+          } else {
+            itemHead.append(el('span', 'ctx-title', titleText));
+          }
+        }
+        card.append(itemHead);
+
+        const metaRow = el('div', 'ctx-meta');
+        metaRow.append(
+          el('span', 'ctx-dir ' + item._dir, item._dir === 'citations' ? '被引' : '参考'),
+        );
+        const metaParts = [
+          item.year ? String(item.year) : '',
+          Array.isArray(item.authors) && item.authors.length ? item.authors.join(', ') : '',
+          item.venue || '',
+          item.cited_by > 0 ? '被引 ' + fmt(item.cited_by) : '',
+        ].filter(Boolean);
+        if (metaParts.length) {
+          metaRow.append(el('span', 'ctx-meta-text', metaParts.join(' · ')));
+        }
+        card.append(metaRow);
+
+        const badgeRow = el('div', 'ctx-badges');
+        if (item.in_library) {
+          badgeRow.append(el('span', 'enrich-badge local-badge', '库内'));
+        }
+        if (item.is_influential) {
+          badgeRow.append(el('span', 'influential-badge', '★ 实质影响'));
+        }
+        for (const rawIntent of item.intents || []) {
+          const key = String(rawIntent || '').toLowerCase();
+          if (!key) continue;
+          const safeKey = key.replace(/[^a-z0-9_-]/g, '');
+          badgeRow.append(
+            el('span', 'intent-badge intent-' + safeKey, INTENT_LABELS[key] || rawIntent),
+          );
+        }
+        if (badgeRow.childElementCount) card.append(badgeRow);
+
+        const snippets = (item.contexts || []).filter(Boolean).slice(0, 3);
+        for (const quote of snippets) {
+          card.append(el('blockquote', 'ctx-quote', quote));
+        }
+        listEl.append(card);
+      }
+      enrichPanel.append(listEl);
+    }
+
+    async function loadSimilarPapers() {
+      enrichPanel.replaceChildren(el('div', 'enrich-loading', '正在从 OpenAlex 查找相似论文…'));
+      const res = await api('similar-papers', { uid: n.u, limit: 15 }, 'similar');
+      if (state.selected !== i || activeEnrich !== 'similar') return;
+      if (!res) {
+        showEnrichBanner('warn', '无法获取相似论文，请检查本地服务或网络连接。', loadSimilarPapers);
+        return;
+      }
+      if (!res.ok) {
+        showEnrichBanner('warn', res.error || '查询相似论文失败，请稍后重试。', loadSimilarPapers);
+        return;
+      }
+      cachedSimRes = res;
+      renderSimilarPapers(res);
+    }
+
+    function renderSimilarPapers(res) {
+      enrichPanel.replaceChildren();
+      const items = res.items || [];
+      const head = el('div', 'enrich-head');
+      const titleGroup = el('div', 'enrich-head-left');
+      titleGroup.append(
+        el(
+          'strong',
+          '',
+          res.source === 'openalex_related' ? 'OpenAlex 相关推荐' : 'OpenAlex 语义检索',
+        ),
+        el('span', 'enrich-badge count-badge', fmt(items.length) + ' 篇'),
+      );
+      head.append(titleGroup);
+      enrichPanel.append(head);
+
+      const listEl = el('div', 'enrich-list');
+      if (!items.length) {
+        listEl.append(el('div', 'enrich-empty', '未找到相似论文。'));
+        enrichPanel.append(listEl);
+        return;
+      }
+
+      for (const item of items) {
+        const card = el('article', 'similar-item');
+        const titleText = item.title || '(无题名)';
+        const extUrl =
+          safeHttpUrl(item.url) ||
+          safeHttpUrl(item.oa_url) ||
+          (item.openalex_id ? 'https://openalex.org/' + encodeURIComponent(item.openalex_id) : '');
+
+        if (item.in_library && item.local_uid) {
+          const titleBtn = button('similar-title local', titleText, () => focusNode(item.local_uid));
+          titleBtn.title = '跳转到库内文献节点';
+          card.append(titleBtn);
+        } else if (extUrl) {
+          const a = el('a', 'similar-title', titleText);
+          a.href = extUrl;
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          card.append(a);
+        } else {
+          card.append(el('span', 'similar-title', titleText));
+        }
+
+        const metaParts = [
+          item.year ? String(item.year) : '',
+          Array.isArray(item.authors) && item.authors.length ? item.authors.join(', ') : '',
+          item.venue || '',
+          item.cited_by != null ? '被引 ' + fmt(item.cited_by) : '',
+        ].filter(Boolean);
+        if (metaParts.length) {
+          card.append(el('div', 'similar-meta', metaParts.join(' · ')));
+        }
+
+        const actRow = el('div', 'similar-actions');
+        if (item.in_library && item.local_uid) {
+          actRow.append(
+            button('action similar-local-btn', '已在库内 ↗', () => focusNode(item.local_uid)),
+          );
+        } else {
+          if (extUrl) {
+            actRow.append(link('打开 ↗', extUrl));
+          }
+          if (item.openalex_id) {
+            const syncQueuedBtn = (btn) => {
+              const queued = library.has(item.openalex_id);
+              btn.classList.toggle('queued', queued);
+              btn.setAttribute('aria-pressed', String(queued));
+              btn.textContent = queued ? '已加入待读' : '加入待读';
+            };
+            const qBtn = button('action similar-queue-btn', '', async () => {
+              qBtn.disabled = true;
+              const removing = library.has(item.openalex_id);
+              try {
+                const qRes = await api(
+                  'queue',
+                  removing
+                    ? { action: 'remove', id: item.openalex_id }
+                    : {
+                        action: 'add',
+                        id: item.openalex_id,
+                        center: res.center,
+                        kind: res.queue_kind || 'related',
+                      },
+                  'queue-sim-' + item.openalex_id,
+                );
+                if (qRes && Array.isArray(qRes.items)) {
+                  library = new Map(qRes.items.map((w) => [w.openalex, w]));
+                  basketLabel();
+                  syncQueuedBtn(qBtn);
+                  notify(removing ? '已从待读移除' : '已加入待读清单');
+                }
+              } catch (e) {
+                notify(e.message || '待读操作失败', true);
+              } finally {
+                qBtn.disabled = false;
+              }
+            });
+            syncQueuedBtn(qBtn);
+            actRow.append(qBtn);
+          }
+        }
+        if (actRow.childElementCount) card.append(actRow);
+        listEl.append(card);
+      }
+      enrichPanel.append(listEl);
+    }
+  }
   if (n.possible) {
     box.append(el('h3', 'divider', '待确认匹配'));
     for (const u of n.possible) if (N[u]) box.append(row(u));

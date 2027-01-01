@@ -209,6 +209,7 @@ const state = {
   mode: 'study',
   tab: 'map',
   view: data.focus.length ? 'focus' : 'trunk',
+  layout: 'force',
   anchors: data.focus,
   radius: opts.radius || 1,
   limit: Math.min(500, opts.limit || 250),
@@ -300,6 +301,7 @@ async function project() {
   for (const b of $('hops').children)
     b.classList.toggle('active', +b.dataset.radius === state.radius);
   $('back').hidden = !historyStack.length;
+  syncLayoutToggle();
   if (state.selected !== null && !ids.has(state.selected) && !pano) closeDetail(false);
   layout();
 }
@@ -343,6 +345,7 @@ function tab(id) {
     $(body).hidden = key !== id;
   }
   $('backToBoard').hidden = !(id === 'map' && state.mode === 'research');
+  syncLayoutToggle();
   updateNavActive();
   $('side').classList.remove('visible');
   closeDetail(false);
@@ -651,6 +654,25 @@ $('back').onclick = () => {
   }
 };
 $('backToBoard').onclick = switchToResearchBoard;
+function syncLayoutToggle() {
+  const bar = $('layoutBar');
+  const btn = $('layoutToggle');
+  if (!btn) return;
+  const visible = state.tab === 'map' && state.view !== 'overview';
+  if (bar) bar.hidden = !visible;
+  btn.hidden = !visible;
+  const on = state.layout === 'timeline';
+  btn.classList.toggle('active', on);
+  btn.setAttribute('aria-pressed', String(on));
+  btn.textContent = on ? '时间轴 ✓' : '时间轴';
+  btn.title = on ? '切换回力导向布局' : '按发表年份排列节点（时间轴视图）';
+}
+$('layoutToggle').onclick = () => {
+  state.layout = state.layout === 'timeline' ? 'force' : 'timeline';
+  syncLayoutToggle();
+  if (state.tab === 'map' && state.view !== 'overview') layout();
+};
+syncLayoutToggle();
 for (const b of $('views').children)
   b.onclick = () => {
     if (b.dataset.view === 'overview' && state.mode === 'study') tab('studyBoard');

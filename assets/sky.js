@@ -8,6 +8,7 @@ let W = 0,
   ty = 0,
   points = [],
   lines = [],
+  timelineCols = [],
   scale = 1,
   frame = 0,
   drag = null;
@@ -24,10 +25,63 @@ function resize() {
 function usable() {
   return W - (!$('detail').hidden && window.innerWidth > 640 ? 360 : 0);
 }
+function parseNodeYear(raw) {
+  if (raw == null || raw === '') return null;
+  if (typeof raw === 'number' && Number.isInteger(raw) && raw >= 1900 && raw <= 2100) return raw;
+  const m = String(raw).match(/(?:^|\D)((?:19|20)\d{2})(?:\D|$)/);
+  if (m) {
+    const y = parseInt(m[1], 10);
+    if (y >= 1900 && y <= 2100) return y;
+  }
+  const n = Number(raw);
+  if (Number.isInteger(n) && n >= 1900 && n <= 2100) return n;
+  return null;
+}
+function layoutTimeline() {
+  timelineCols = [];
+  if (!points.length) return;
+  const buckets = new Map();
+  for (const p of points) {
+    const y = parseNodeYear(N[p.i]?.year);
+    const key = y !== null ? y : 'unknown';
+    if (!buckets.has(key)) buckets.set(key, []);
+    buckets.get(key).push(p);
+  }
+  const keys = [...buckets.keys()].sort((a, b) => {
+    if (a === 'unknown') return 1;
+    if (b === 'unknown') return -1;
+    return a - b;
+  });
+  const colW = 195;
+  const rowH = 62;
+  const midCol = (keys.length - 1) / 2;
+  keys.forEach((key, ci) => {
+    const colX = (ci - midCol) * colW;
+    const colNodes = buckets.get(key);
+    colNodes.sort(
+      (a, b) =>
+        b.rank - a.rank ||
+        (N[b.i]?.oaCount || 0) - (N[a.i]?.oaCount || 0) ||
+        String(N[a.i]?.t || '').localeCompare(String(N[b.i]?.t || ''), 'zh-CN'),
+    );
+    const midRow = (colNodes.length - 1) / 2;
+    const staggerAmt = colNodes.length > 4 ? 14 : 0;
+    colNodes.forEach((p, ri) => {
+      p.x = colX + (staggerAmt ? (ri % 2 === 0 ? -staggerAmt : staggerAmt) : 0);
+      p.y = (ri - midRow) * rowH;
+    });
+    timelineCols.push({
+      label: key === 'unknown' ? '未知年份' : String(key),
+      x: colX,
+      unknown: key === 'unknown',
+    });
+  });
+}
 function layout() {
   resize();
   hover = null;
   $('hint').hidden = true;
+  timelineCols = [];
   if (state.view === 'overview') {
     overview();
     return;
@@ -89,6 +143,11 @@ function layout() {
       p.y = cy + Math.sin(angle) * r;
     });
   });
+  if (state.layout === 'timeline') {
+    layoutTimeline();
+    fit();
+    return;
+  }
   // A settled layout at first paint. No continuous simulation when the chart is idle.
   const rounds = points.length > 300 ? 45 : 175;
   for (let step = 0; step < rounds; step++) {
@@ -141,15 +200,16 @@ function fit() {
     hi = Math.max(...x, 0),
     bot = Math.min(...y, 0),
     top = Math.max(...y, 0);
+  const topPad = state.layout === 'timeline' && timelineCols.length ? 22 : 0;
   const w = Math.max(210, usable()),
-    h = H - 128;
+    h = Math.max(120, H - 128 - topPad);
   scale = Math.max(
     0.08,
     Math.min(1.55, (w - Math.min(145, w * 0.2)) / (hi - lo + 35), h / (top - bot + 35)),
   );
   zoom = 1;
   tx = w / 2 - ((hi + lo) * scale) / 2;
-  ty = H / 2 - ((bot + top) * scale) / 2;
+  ty = (H + topPad) / 2 - ((bot + top) * scale) / 2;
   invalidate();
 }
 function invalidate() {
@@ -187,6 +247,42 @@ function draw() {
   const active = hover ?? state.selected;
   const neighbors = active === null ? null : new Set((adj[active] || []).map(([i]) => i));
   const factor = zoom * scale;
+  if (state.layout === 'timeline' && timelineCols.length) {
+    ctx.save();
+    ctx.font = '600 12px "Segoe UI","Microsoft YaHei UI",sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const pillY = 74;
+    const pillH = 22;
+    let lastPillRight = -Infinity;
+    for (const col of timelineCols) {
+      const sx = tx + col.x * factor;
+      if (sx < -60 || sx > W + 60) continue;
+      ctx.strokeStyle = col.unknown ? 'rgba(147, 165, 190, 0.14)' : 'rgba(119, 228, 209, 0.18)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 6]);
+      ctx.beginPath();
+      ctx.moveTo(sx, pillY + pillH / 2 + 4);
+      ctx.lineTo(sx, H - 20);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      const tw = ctx.measureText(col.label).width;
+      const pw = Math.max(46, tw + 18);
+      const pillLeft = sx - pw / 2;
+      if (pillLeft < lastPillRight + 6) continue;
+      lastPillRight = pillLeft + pw;
+      ctx.fillStyle = 'rgba(16, 27, 45, 0.92)';
+      ctx.beginPath();
+      ctx.roundRect(pillLeft, pillY - pillH / 2, pw, pillH, 11);
+      ctx.fill();
+      ctx.strokeStyle = col.unknown ? 'rgba(147, 165, 190, 0.45)' : 'rgba(119, 228, 209, 0.48)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.fillStyle = col.unknown ? '#9fb3ce' : '#b6fff1';
+      ctx.fillText(col.label, sx, pillY + 0.5);
+    }
+    ctx.restore();
+  }
   for (const p of points) {
     p.sx = tx + p.x * factor;
     p.sy = ty + p.y * factor;
@@ -278,6 +374,7 @@ function draw() {
   ]);
   const labels = [];
   boxes.push([0, 0, Math.min(418, W), 68], [0, H - 68, 242, H], [W - 225, H - 55, W, H]);
+  if (state.layout === 'timeline' && timelineCols.length) boxes.push([0, 60, W, 90]);
   let used = 0;
   for (const p of labelList) {
     const selected = p.i === active,
