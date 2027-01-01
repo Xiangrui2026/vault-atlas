@@ -1,4 +1,4 @@
-"""Markdown-backed 5-slot Paper Cards (`Papers/Cards/*.md`) indexed into Vault Atlas SQLite."""
+"""Markdown-backed 5-slot Paper Cards (`Research/Cards/*.md`) indexed into Vault Atlas SQLite."""
 
 import hashlib
 import json
@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
-CARDS_DIR_REL = "Papers/Cards"
+CARDS_DIR_REL = "Research/Cards"
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS paper_cards (
@@ -193,7 +193,7 @@ def parse_card_file(path: Path, vault_root: Path) -> dict | None:
 
 
 def sync_paper_cards(k) -> dict:
-    """Scan `<vault>/Papers/Cards/*.md` and sync into `paper_cards` table."""
+    """Scan `<vault>/Research/Cards/*.md` and sync into `paper_cards` table."""
     ensure_table(k.db)
     vroot = _vault_root(k)
     cards_dir = vroot / CARDS_DIR_REL

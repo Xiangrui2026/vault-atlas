@@ -261,7 +261,7 @@ def run_maintain(
     # 3. Uncommitted orphan PNG scan
     orphans = scan_orphan_pngs(k, recent_limit=recent_orphans)
 
-    # 4. Sync Markdown Paper Cards (Papers/Cards/*.md) when not dry-run
+    # 4. Sync Markdown Paper Cards (Research/Cards/*.md) when not dry-run
     cards_summary = None
     if not dry_run:
         import paper_cards
