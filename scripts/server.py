@@ -46,6 +46,54 @@ def parse(opt):
     return opt
 
 
+def _enrich_domains(k, domains_payload):
+    """Attach `recent` (up to 3 recent Zotero papers) and `linked_notes` (distinct main notes) per group."""
+    groups = domains_payload.get("groups") or []
+    if not groups:
+        return domains_payload
+
+    recent_by_group = {}
+    zot_to_group = {}
+    for uid, title, year, extra_raw in k.db.execute(
+        """SELECT n.uid, n.title, n.year, n.extra
+           FROM nodes n
+           JOIN web_rank w USING(uid)
+           WHERE n.source_id='zotero' AND w.record=1
+           ORDER BY (n.year IS NULL), n.year DESC, w.pri DESC, n.uid"""
+    ):
+        extra = json.loads(extra_raw or "{}")
+        dg = extra.get("domain_group")
+        if not dg:
+            continue
+        zot_to_group[uid] = dg
+        bucket = recent_by_group.setdefault(dg, [])
+        if len(bucket) < 3:
+            bucket.append({"uid": uid, "title": title, "year": year, "domain": extra.get("domain") or dg})
+
+    linked_sets = {}
+    if zot_to_group:
+        for note_uid, zot_uid in k.db.execute(
+            """SELECT m.uid, e.dst_id
+               FROM web_rank m
+               JOIN edges e ON e.src_id = m.uid
+               WHERE m.sid='main' AND m.kind='note' AND e.dst_id LIKE 'zotero:%'
+               UNION ALL
+               SELECT m.uid, e.src_id
+               FROM web_rank m
+               JOIN edges e ON e.dst_id = m.uid
+               WHERE m.sid='main' AND m.kind='note' AND e.src_id LIKE 'zotero:%'"""
+        ):
+            dg = zot_to_group.get(zot_uid)
+            if dg:
+                linked_sets.setdefault(dg, set()).add(note_uid)
+
+    for grp in groups:
+        name = grp.get("name")
+        grp["recent"] = recent_by_group.get(name, [])
+        grp["linked_notes"] = len(linked_sets.get(name, ()))
+    return domains_payload
+
+
 def query(k, route, opt):
     g = Graph(k, web=True)
     if route == "init":
@@ -56,7 +104,7 @@ def query(k, route, opt):
         return dict(
             sources=g.sources(),
             stats=g.stats(),
-            domains=g.domains(),
+            domains=_enrich_domains(k, g.domains()),
             taxonomy=zotero_domains.get_taxonomy_options(k.home),
             pending_overrides_count=len(zotero_domains.load_pending_overrides(k.home)),
             options=opts,
@@ -73,7 +121,7 @@ def query(k, route, opt):
     if route == "domains":
         import zotero_domains
 
-        d = g.domains(opt)
+        d = _enrich_domains(k, g.domains(opt))
         d["taxonomy"] = zotero_domains.get_taxonomy_options(k.home)
         d["pending_overrides_count"] = len(zotero_domains.load_pending_overrides(k.home))
         return d
@@ -258,7 +306,12 @@ class Handler(BaseHTTPRequestHandler):
             from discovery import discover, queue
 
             result = (discover if route == "discover" else queue)(opt)
-        elif route in ("zotero-sync", "zotero-domain-edit", "zotero-apply-overrides"):
+        elif route in (
+            "zotero-sync",
+            "zotero-domain-edit",
+            "zotero-domain-batch-edit",
+            "zotero-apply-overrides",
+        ):
             import zotero_domains
 
             with _WRITE_LOCK:
@@ -270,7 +323,7 @@ class Handler(BaseHTTPRequestHandler):
                             k.check()
                             k.flush()
                         g = Graph(k, web=True)
-                        d = g.domains()
+                        d = _enrich_domains(k, g.domains())
                         d["taxonomy"] = zotero_domains.get_taxonomy_options(k.home)
                         d["pending_overrides_count"] = len(
                             zotero_domains.load_pending_overrides(k.home)
@@ -293,17 +346,49 @@ class Handler(BaseHTTPRequestHandler):
                         k.check()
                         k.flush()
                         g = Graph(k, web=True)
-                        d = g.domains()
+                        d = _enrich_domains(k, g.domains())
                         d["taxonomy"] = zotero_domains.get_taxonomy_options(k.home)
                         d["pending_overrides_count"] = edit_res["pending_overrides_count"]
                         edit_res["domains"] = d
                         result = edit_res
+                    elif route == "zotero-domain-batch-edit":
+                        uids = opt.get("uids")
+                        dg = opt.get("domain_group")
+                        sd = opt.get("sub_domain")
+                        add_p = opt.get("add_projects")
+                        rem_p = opt.get("remove_projects")
+                        if not isinstance(uids, list) or not uids or not all(isinstance(u, str) for u in uids):
+                            raise ValueError("缺少有效的 uids 列表")
+                        if dg is not None and not isinstance(dg, str):
+                            raise ValueError("domain_group 必须为字符串")
+                        if sd is not None and not isinstance(sd, str):
+                            raise ValueError("sub_domain 必须为字符串")
+                        if add_p is not None and not isinstance(add_p, (str, list)):
+                            raise ValueError("add_projects 必须为字符串或列表")
+                        if rem_p is not None and not isinstance(rem_p, (str, list)):
+                            raise ValueError("remove_projects 必须为字符串或列表")
+                        batch_res = zotero_domains.batch_edit_items_domain(
+                            k,
+                            uids,
+                            domain_group=dg,
+                            sub_domain=sd,
+                            add_projects=add_p,
+                            remove_projects=rem_p,
+                        )
+                        k.check()
+                        k.flush()
+                        g = Graph(k, web=True)
+                        d = _enrich_domains(k, g.domains())
+                        d["taxonomy"] = zotero_domains.get_taxonomy_options(k.home)
+                        d["pending_overrides_count"] = batch_res["pending_overrides_count"]
+                        batch_res["domains"] = d
+                        result = batch_res
                     else:
                         apply_res = zotero_domains.apply_pending_overrides(k)
                         k.check()
                         k.flush()
                         g = Graph(k, web=True)
-                        d = g.domains()
+                        d = _enrich_domains(k, g.domains())
                         d["taxonomy"] = zotero_domains.get_taxonomy_options(k.home)
                         d["pending_overrides_count"] = apply_res["pending_overrides_count"]
                         apply_res["domains"] = d

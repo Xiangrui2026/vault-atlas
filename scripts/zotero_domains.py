@@ -43,6 +43,10 @@ def _generate_zotero_key(existing_keys: set[str]) -> str:
     raise RuntimeError("无法生成唯一的 8 位 Zotero key")
 
 
+_utc_now_str = _utc_timestamp
+_gen_zotero_key = _generate_zotero_key
+
+
 def _is_zotero_running() -> bool:
     if os.name == "nt":
         proc = subprocess.run(
@@ -1134,6 +1138,175 @@ def edit_item_domain(
         "item": node_info,
         "backup_path": apply_info["backup_path"],
         "pending_overrides_count": len(pending),
+    }
+
+
+def batch_edit_items_domain(
+    k,
+    uids: list[str],
+    domain_group: str | None = None,
+    sub_domain: str | None = None,
+    add_projects=None,
+    remove_projects=None,
+) -> dict:
+    """Batch-edit Domain and/or project tags for up to 200 Zotero items.
+
+    - If Zotero is running: queues all computed target edits into `.private/domain_overrides.json`
+      and optimistically updates Atlas `kb.sqlite`.
+    - If Zotero is closed: applies all edits to Zotero SQLite in a single transaction with ONE
+      backup, clears applied keys from `domain_overrides.json`, and updates Atlas `kb.sqlite`.
+    """
+    if not isinstance(uids, list):
+        raise ValueError("uids 必须为非空列表")
+
+    item_keys: list[str] = []
+    seen_keys: set[str] = set()
+    for raw in uids:
+        if not isinstance(raw, str):
+            raise ValueError("uids 中包含非字符串项")
+        s = raw.strip()
+        if not s:
+            continue
+        if ":" in s:
+            if not s.startswith("zotero:"):
+                raise ValueError(f"仅支持 Zotero 条目：{s}")
+            key = s.split(":", 1)[1].strip()
+        else:
+            key = s
+        if not key:
+            raise ValueError(f"无效的 Zotero UID：{s}")
+        if key not in seen_keys:
+            seen_keys.add(key)
+            item_keys.append(key)
+
+    if not item_keys:
+        raise ValueError("uids 不能为空")
+    if len(item_keys) > 200:
+        raise ValueError("单次批量微调最多支持 200 篇文献")
+
+    if domain_group is not None and not isinstance(domain_group, str):
+        raise ValueError("domain_group 必须为字符串")
+    if sub_domain is not None and not isinstance(sub_domain, str):
+        raise ValueError("sub_domain 必须为字符串")
+
+    dg_clean = (domain_group or "").strip() or None
+    sd_clean = (sub_domain or "").strip() or None
+    if bool(dg_clean) != bool(sd_clean):
+        raise ValueError("更改领域时必须同时提供 domain_group 和 sub_domain")
+
+    add_projs = normalize_projects(add_projects)
+    rem_projs = set(normalize_projects(remove_projects))
+    has_domain_change = bool(dg_clean and sd_clean)
+    has_proj_change = bool(add_projs or rem_projs)
+    if not has_domain_change and not has_proj_change:
+        raise ValueError("请至少提供目标领域 (domain_group + sub_domain) 或项目标签变更 (add_projects / remove_projects)")
+
+    zotero_dir, library_id, home_dir = _resolve_zotero_source(k)
+    taxonomy = _load_taxonomy(home_dir / "domain_taxonomy.json")
+    target_dg: str | None = None
+    target_sd: str | None = None
+    if has_domain_change:
+        target_dg, target_sd = _validate_domain_pair(taxonomy, dg_clean, sd_clean)
+
+    fallback_dg, fallback_sd = taxonomy["fallback_domain"]
+    pending = load_pending_overrides(home_dir)
+
+    computed_edits: dict[str, dict] = {}
+    missing_keys: list[str] = []
+
+    for item_key in item_keys:
+        uid = f"zotero:{item_key}"
+        row = k.db.execute("SELECT extra FROM nodes WHERE uid=?", (uid,)).fetchone()
+        if not row:
+            missing_keys.append(item_key)
+            continue
+        extra = json.loads(row["extra"] or "{}")
+
+        if has_domain_change:
+            dg, sd = target_dg, target_sd
+        else:
+            cur_dg = (extra.get("domain_group") or "").strip()
+            cur_dom = (extra.get("domain") or "").strip()
+            cur_sd = ""
+            if cur_dom and " / " in cur_dom:
+                p_dg, p_sd = [p.strip() for p in cur_dom.split(" / ", 1)]
+                cur_dg = cur_dg or p_dg
+                cur_sd = p_sd
+            try:
+                dg, sd = _validate_domain_pair(taxonomy, cur_dg, cur_sd)
+            except ValueError:
+                ov = pending.get(item_key)
+                if isinstance(ov, dict):
+                    try:
+                        dg, sd = _validate_domain_pair(
+                            taxonomy, ov.get("domain_group", ""), ov.get("sub_domain", "")
+                        )
+                    except ValueError:
+                        dg, sd = fallback_dg, fallback_sd
+                else:
+                    dg, sd = fallback_dg, fallback_sd
+
+        cur_projs = normalize_projects(extra.get("projects") or [])
+        merged_projs = sorted((set(cur_projs) - rem_projs) | set(add_projs))
+        computed_edits[item_key] = {
+            "domain_group": dg,
+            "sub_domain": sd,
+            "projects": merged_projs,
+        }
+
+    if not computed_edits:
+        raise KeyError(f"zotero:{item_keys[0]}")
+
+    if _is_zotero_running():
+        ts = _utc_now_str()
+        updated_items: list[dict] = []
+        for item_key, spec in computed_edits.items():
+            pending[item_key] = {
+                "domain_group": spec["domain_group"],
+                "sub_domain": spec["sub_domain"],
+                "projects": spec["projects"],
+                "updated_at": ts,
+            }
+            node_info = _update_atlas_node_domain(
+                k, item_key, spec["domain_group"], spec["sub_domain"], spec["projects"], queued=True
+            )
+            updated_items.append(node_info)
+        save_pending_overrides(home_dir, pending)
+        return {
+            "mode": "queued",
+            "edited_count": len(updated_items),
+            "pending_overrides_count": len(pending),
+            "items": updated_items,
+            "missing_keys": missing_keys,
+            "message": f"Zotero 正在运行，已暂存 {len(updated_items)} 篇文献微调（共待应用 {len(pending)} 条）；关闭 Zotero 后点击「应用暂存微调」即可双端落库。",
+        }
+
+    apply_info = _apply_item_edits_to_zotero(
+        zotero_dir, library_id, home_dir, taxonomy, computed_edits
+    )
+    pending_changed = False
+    updated_items = []
+    for item_key in apply_info["applied_keys"]:
+        spec = computed_edits[item_key]
+        if item_key in pending:
+            pending.pop(item_key, None)
+            pending_changed = True
+        node_info = _update_atlas_node_domain(
+            k, item_key, spec["domain_group"], spec["sub_domain"], spec["projects"], queued=False
+        )
+        updated_items.append(node_info)
+    if pending_changed:
+        save_pending_overrides(home_dir, pending)
+
+    all_missing = sorted(set(missing_keys) | set(apply_info.get("missing_keys") or []))
+    return {
+        "mode": "live",
+        "edited_count": len(updated_items),
+        "backup_path": apply_info["backup_path"],
+        "pending_overrides_count": len(pending),
+        "items": updated_items,
+        "missing_keys": all_missing,
+        "message": f"已将 {len(updated_items)} 篇文献微调同步写入 Zotero 与知识星图。",
     }
 
 
