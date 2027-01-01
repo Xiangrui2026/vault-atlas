@@ -25,6 +25,7 @@ def options():
         p.add_argument("--source")
         p.add_argument("--rehash", action="store_true")
         p.add_argument("--open", action="store_true")
+        p.add_argument("--no-align", action="store_true", help="跳过新增 Zotero 论文的自动 OpenAlex 引文对齐")
         if name == "inventory":
             p.add_argument("--embed-titles", action="store_true")
     p = sub.add_parser("search", aliases=["kb_search"])
@@ -51,6 +52,7 @@ def options():
     p = sub.add_parser("maintain")
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--no-promote", action="store_true")
+    p.add_argument("--no-align", action="store_true")
     p.add_argument("--limit", type=int, default=0)
     p.add_argument("--recent-orphans", type=int, default=20)
     p.add_argument("--embed-titles", action="store_true")
@@ -266,6 +268,7 @@ def run(k, a):
             k,
             dry_run=a.dry_run,
             no_promote=a.no_promote,
+            no_align=a.no_align,
             limit=a.limit,
             recent_orphans=a.recent_orphans,
             embed_titles=a.embed_titles,
@@ -275,6 +278,8 @@ def run(k, a):
     if cmd in ("inventory", "sync"):
         restore(k)
         r = sync(k, a.source, a.rehash)
+        if not a.no_align and a.source in (None, "zotero"):
+            r["oa_sync"] = library_edges.update(k, apply=True, limit=500)
         if k.cfg.get("e5"):
             r["embed"] = embed(k)
         archive(k)
@@ -492,6 +497,7 @@ def run(k, a):
         if a.apply and a.sync_atlas:
             restore(k)
             sync_res = sync(k, "zotero", False)
+            sync_res["oa_sync"] = library_edges.update(k, apply=True, limit=500)
             if k.cfg.get("e5"):
                 sync_res["embed"] = embed(k)
             archive(k)

@@ -266,14 +266,14 @@ class Graph:
         ids = list(dict.fromkeys(ids + parents))
         aliases = defaultdict(list)
         oa = {}
-        for name, u, kind, cited in self.db.execute(
+        for name, u, kind, cited, oa_year in self.db.execute(
             f"""SELECT alias_norm,uid,alias_type,
-              json_extract(w.data,'$.cited_by') FROM node_aliases a INDEXED BY by_alias_uid LEFT JOIN works w
+              json_extract(w.data,'$.cited_by'),json_extract(w.data,'$.year') FROM node_aliases a INDEXED BY by_alias_uid LEFT JOIN works w
               ON a.alias_type='openalex' AND w.id=a.alias_norm WHERE uid IN ({marks(ids)})""",
             ids,
         ):
             aliases[u].append((kind, name))
-            oa[name] = {"cited_by": cited}
+            oa[name] = {"cited_by": cited, "year": oa_year}
         rows = self.db.execute(
             f"""SELECT n.*,w.degree,w.inc,w.local,w.pri,w.gap FROM nodes n
                JOIN web_rank w USING(uid) WHERE n.uid IN ({marks(ids)})""",
@@ -368,10 +368,26 @@ class Graph:
             for tp, name in aliases[u]:
                 if tp == "openalex":
                     node.update(oa=name, oaCount=oa.get(name, {}).get("cited_by"))
+                    oa_y = oa.get(name, {}).get("year")
+                    if isinstance(oa_y, int) and 1900 <= oa_y <= 2100:
+                        if not node.get("year") or (
+                            (r["arxiv_id"] or str(r["doi"] or "").lower().startswith("10.48550/arxiv."))
+                            and oa_y < node["year"]
+                        ):
+                            node["year"] = oa_y
                 elif tp == "possible_match":
                     node.setdefault("possible", []).append(name)
                 else:
                     node.setdefault("aliases", []).append(name)
+            ax_raw = str(r["arxiv_id"] or "")
+            if not ax_raw and str(r["doi"] or "").lower().startswith("10.48550/arxiv."):
+                ax_raw = str(r["doi"]).split("arxiv.", 1)[-1]
+            m_ax = re.fullmatch(r"(\d{2})(0[1-9]|1[0-2])\.\d{4,5}(?:v\d+)?", ax_raw.strip(), re.I)
+            if m_ax:
+                yy = int(m_ax.group(1))
+                ax_year = (2000 + yy) if yy <= 35 else (1900 + yy)
+                if not node.get("year") or ax_year < node["year"]:
+                    node["year"] = ax_year
             if node["a"] == "stub":
                 if node.get("oa") and not extra.get("title"):
                     node["idOnly"] = True

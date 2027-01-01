@@ -169,6 +169,7 @@ def run_maintain(
     *,
     dry_run=False,
     no_promote=False,
+    no_align=False,
     limit=0,
     recent_orphans=20,
     embed_titles=False,
@@ -268,13 +269,20 @@ def run_maintain(
 
         cards_summary = paper_cards.sync_paper_cards(k)
 
+    # 5. Incremental OpenAlex citation alignment for newly added Zotero papers
+    import library_edges
+
+    oa_summary = library_edges.update(k, apply=not (dry_run or no_align), limit=500)
+
     return {
         "dry_run": dry_run,
         "no_promote": no_promote,
+        "no_align": no_align,
         "limit": limit,
         "main_vault": main_section,
         "hot_promotion": promotion,
         "orphan_pngs": orphans,
         "paper_cards": cards_summary,
+        "oa_sync": oa_summary,
         "seconds": round(time.monotonic() - started, 3),
     }
