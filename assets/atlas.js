@@ -692,53 +692,65 @@ function syncSidebarLayout() {
 }
 function layers() {
   syncSidebarLayout();
-  const isStudy = state.tab === 'map' && state.mode === 'study';
+  const isStudy = (state.tab === 'map' || state.tab === 'studyBoard') && state.mode === 'study';
   const srcBox = $('sources');
   srcBox.replaceChildren();
   $('stubs').style.setProperty('--color', colors.refs);
   $('stubs').setAttribute('aria-pressed', state.stubs);
   $('stubs').classList.toggle('off', !state.stubs);
   $('stubs').querySelector('small').textContent = fmt(data.stats.stubs);
-  const order = isStudy
-    ? ['main', 'icloud', 'lectures', 'books', 'shared_vault', 'papers', 'zotero', 'refs']
-    : ['main', 'zotero', 'papers', 'icloud', 'lectures', 'books', 'shared_vault', 'refs'];
-  const rankOf = (sid) => {
-    const idx = order.indexOf(sid);
-    return idx === -1 ? 99 : idx;
-  };
-  for (const sid of Object.keys(S).sort((a, b) => rankOf(a) - rankOf(b))) {
-    const on = state.sources.has(sid);
-    const isStudySrc = STUDY_SOURCE_KEYS.includes(sid);
-    const b = button(
-      'layer' +
-        (on ? '' : ' off') +
-        (sid === 'refs' ? ' stub' : '') +
-        (isStudy && isStudySrc ? ' studyPrimary' : ''),
-      '',
-      () => {
-        if (on) state.sources.delete(sid);
-        else state.sources.add(sid);
-        if (isStudy) studySourcesBackup = new Set(state.sources);
-        state.page = 0;
-        refresh();
-      },
-    );
+
+  const sourceGroups = [
+    {
+      key: 'notes',
+      label: '我的笔记',
+      color: colors.main,
+      ids: ['main'].filter((id) => id in S),
+      studyVisible: true,
+    },
+    {
+      key: 'textbooks',
+      label: '教材与讲义',
+      color: colors.icloud,
+      ids: ['icloud', 'lectures', 'books'].filter((id) => id in S),
+      studyVisible: true,
+    },
+    {
+      key: 'shared',
+      label: '笔记共享库',
+      color: colors.shared_vault,
+      ids: ['shared_vault'].filter((id) => id in S),
+      studyVisible: true,
+    },
+    {
+      key: 'research',
+      label: '科研论文',
+      color: colors.zotero,
+      ids: ['zotero', 'papers'].filter((id) => id in S),
+      studyVisible: false,
+    },
+  ].filter((g) => g.ids.length > 0 && (!isStudy || g.studyVisible));
+
+  for (const g of sourceGroups) {
+    const on = g.ids.some((id) => state.sources.has(id));
+    const totalAmount = g.ids.reduce((acc, sid) => {
+      const f = S[sid].files;
+      return acc + (f.note || f.record || f.pdf || count[sid] || 0);
+    }, 0);
+    const b = button('layer' + (on ? '' : ' off'), '', () => {
+      if (on) g.ids.forEach((id) => state.sources.delete(id));
+      else g.ids.forEach((id) => state.sources.add(id));
+      if (isStudy) studySourcesBackup = new Set(state.sources);
+      state.page = 0;
+      refresh();
+    });
     b.setAttribute('aria-pressed', on);
-    b.style.setProperty('--color', colors[sid] || '#91dcf7');
-    const f = S[sid].files;
-    const amount = f.note || f.record || f.pdf || count[sid] || 0;
-    b.title = [
-      f.note && f.note + ' 篇笔记',
-      f.record && f.record + ' 条书目',
-      f.pdf && f.pdf + ' 份 PDF',
-      fmt(count[sid] || 0) + ' 个节点',
-    ]
-      .filter(Boolean)
-      .join(' · ');
+    b.style.setProperty('--color', g.color || '#91dcf7');
+    b.title = g.ids.map((sid) => name(sid)).join(' + ');
     b.append(
       el('i', 'dot'),
-      el('span', '', name(sid)),
-      el('small', '', fmt(amount)),
+      el('span', '', g.label),
+      el('small', '', fmt(totalAmount)),
       el('i', 'switch'),
     );
     srcBox.append(b);
