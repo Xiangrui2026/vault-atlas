@@ -145,6 +145,8 @@ def query(k, route, opt):
             "page",
             "pdfs",
             "b",
+            "year",
+            "oaCount",
             "domain_group",
             "domain",
             "projects",

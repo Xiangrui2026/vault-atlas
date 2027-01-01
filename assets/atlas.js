@@ -538,8 +538,48 @@ async function renderStudyBoard() {
   }
   host.append(grid);
 }
+function snapshotState() {
+  return {
+    mode: state.mode,
+    tab: state.tab,
+    view: state.view,
+    anchors: [...state.anchors],
+    radius: state.radius,
+    layout: state.layout,
+    sources: [...state.sources],
+    domainGroup: state.domainGroup,
+    domain: state.domain,
+    project: state.project,
+    discipline: state.discipline,
+    colorByDomain: state.colorByDomain,
+  };
+}
+function sameSnapshot(a, b) {
+  if (!a || !b) return false;
+  return (
+    a.mode === b.mode &&
+    a.tab === b.tab &&
+    a.view === b.view &&
+    a.radius === b.radius &&
+    a.domainGroup === b.domainGroup &&
+    a.domain === b.domain &&
+    a.project === b.project &&
+    a.discipline === b.discipline &&
+    a.anchors.length === b.anchors.length &&
+    a.anchors.every((v, idx) => v === b.anchors[idx])
+  );
+}
+function pushHistory(snap) {
+  if (!snap) return;
+  const last = historyStack[historyStack.length - 1];
+  if (sameSnapshot(last, snap)) return;
+  historyStack.push(snap);
+  if (historyStack.length > 40) historyStack.shift();
+}
 function switchToStudy() {
+  historyStack.length = 0;
   state.mode = 'study';
+  state.layout = 'force';
   state.domainGroup = null;
   state.domain = null;
   state.project = null;
@@ -548,6 +588,7 @@ function switchToStudy() {
 }
 function switchToResearchBoard() {
   if (state.mode === 'study' && state.tab === 'map') studySourcesBackup = new Set(state.sources);
+  historyStack.length = 0;
   state.mode = 'research';
   state.discipline = null;
   tab('board');
@@ -559,7 +600,10 @@ function enterResearchGraph({
   focusUid = null,
   keepDomain = false,
 } = {}) {
+  const fromBoard = state.tab === 'board';
+  const prev = fromBoard ? null : snapshotState();
   if (state.mode === 'study' && state.tab === 'map') studySourcesBackup = new Set(state.sources);
+  if (fromBoard) historyStack.length = 0;
   state.mode = 'research';
   state.sources = getResearchSources();
   state.colorByDomain = true;
@@ -569,14 +613,16 @@ function enterResearchGraph({
     state.project = project;
   }
   if (focusUid) {
-    navigate('focus', [focusUid]);
+    navigate('focus', [focusUid], prev, !fromBoard);
     detail(focusUid);
   } else {
-    navigate('trunk', []);
+    navigate('trunk', [], prev, !fromBoard);
   }
 }
 function jumpToStudyNote(noteUid) {
+  const prev = snapshotState();
   state.mode = 'study';
+  state.layout = 'force';
   state.sources = getStudySources();
   state.sources.add('main');
   studySourcesBackup = new Set(state.sources);
@@ -584,9 +630,10 @@ function jumpToStudyNote(noteUid) {
   state.domain = null;
   state.project = null;
   state.radius = 2;
-  focusNode(noteUid);
+  focusNode(noteUid, prev);
 }
 function jumpToResearchForNote(noteUid) {
+  const prev = snapshotState();
   if (state.mode === 'study' && state.tab === 'map') studySourcesBackup = new Set(state.sources);
   state.mode = 'research';
   state.sources = getResearchSources();
@@ -595,31 +642,30 @@ function jumpToResearchForNote(noteUid) {
   state.project = null;
   state.colorByDomain = true;
   state.radius = 2;
-  focusNode(noteUid);
+  focusNode(noteUid, prev);
 }
-function navigate(view, anchors = []) {
-  if (state.view !== view || view === 'focus' || state.tab !== 'map') {
-    historyStack.push({
-      mode: state.mode,
-      view: state.view,
-      anchors: state.anchors,
-      radius: state.radius,
-      tab: state.tab,
-      domainGroup: state.domainGroup,
-      domain: state.domain,
-      project: state.project,
-    });
-    if (historyStack.length > 40) historyStack.shift();
+function navigate(view, anchors = [], preSnap = null, recordHistory = true) {
+  if (recordHistory) {
+    const snap = preSnap || snapshotState();
+    const sameTarget =
+      !preSnap &&
+      state.tab === 'map' &&
+      state.view === view &&
+      view !== 'focus' &&
+      state.anchors.length === anchors.length &&
+      state.anchors.every((v, idx) => v === anchors[idx]);
+    if (!sameTarget) pushHistory(snap);
   }
   points = [];
   lines = [];
   hover = null;
   panorama = null;
   state.view = view;
-  state.anchors = anchors;
+  state.anchors = [...anchors];
   tab('map');
 }
-function focusNode(i) {
+function focusNode(i, preSnap = null) {
+  const snap = preSnap || snapshotState();
   const n = N[i];
   if (!n) {
     state.sources.add(i.split(':')[0]);
@@ -639,7 +685,7 @@ function focusNode(i) {
     state.domainGroup = null;
     state.project = null;
   }
-  navigate('focus', [i]);
+  navigate('focus', [i], snap, true);
   detail(i);
 }
 $('back').onclick = () => {
@@ -649,7 +695,17 @@ $('back').onclick = () => {
     lines = [];
     hover = null;
     panorama = null;
-    Object.assign(state, h);
+    state.mode = h.mode;
+    state.view = h.view;
+    state.anchors = [...(h.anchors || [])];
+    state.radius = h.radius;
+    state.layout = h.mode === 'research' ? h.layout || 'force' : 'force';
+    if (Array.isArray(h.sources)) state.sources = new Set(h.sources);
+    state.domainGroup = h.domainGroup ?? null;
+    state.domain = h.domain ?? null;
+    state.project = h.project ?? null;
+    state.discipline = h.discipline ?? null;
+    if (typeof h.colorByDomain === 'boolean') state.colorByDomain = h.colorByDomain;
     tab(h.tab);
   }
 };
@@ -658,14 +714,15 @@ function syncLayoutToggle() {
   const bar = $('layoutBar');
   const btn = $('layoutToggle');
   if (!btn) return;
-  const visible = state.tab === 'map' && state.view !== 'overview';
+  if (state.mode !== 'research' && state.layout !== 'force') state.layout = 'force';
+  const visible = state.tab === 'map' && state.mode === 'research' && state.view !== 'overview';
   if (bar) bar.hidden = !visible;
   btn.hidden = !visible;
   const on = state.layout === 'timeline';
   btn.classList.toggle('active', on);
   btn.setAttribute('aria-pressed', String(on));
   btn.textContent = on ? '时间轴 ✓' : '时间轴';
-  btn.title = on ? '切换回力导向布局' : '按发表年份排列节点（时间轴视图）';
+  btn.title = on ? '切换回力导向布局' : '按发表年份排列论文（时间轴视图）';
 }
 $('layoutToggle').onclick = () => {
   state.layout = state.layout === 'timeline' ? 'force' : 'timeline';
