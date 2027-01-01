@@ -18,6 +18,7 @@ function notify(text, failure = false) {
   clearTimeout(notify.timer);
   notify.timer = setTimeout(() => (box.hidden = true), failure ? 6500 : 2600);
 }
+const notice = notify;
 function cancel(slot) {
   requests.get(slot)?.abort();
   requests.delete(slot);
@@ -51,6 +52,17 @@ async function api(route, body = {}, slot = route) {
 const data = await api('init');
 if (!data) throw new Error('无法连接知识库');
 const S = data.sources;
+const STUDY_SOURCE_KEYS = ['main', 'icloud', 'lectures', 'books', 'shared_vault'];
+function getStudySources() {
+  const matched = STUDY_SOURCE_KEYS.filter((k) => k in S);
+  return new Set(matched.length ? matched : Object.keys(S));
+}
+function getResearchSources() {
+  const out = new Set();
+  if ('zotero' in S) out.add('zotero');
+  if ('main' in S) out.add('main');
+  return out.size ? out : new Set(Object.keys(S));
+}
 let D = data.domains || { total: 0, groups: [], projects: [] };
 let TAXONOMY = data.taxonomy || [];
 let pendingOverrides = data.pending_overrides_count || 0;
@@ -64,6 +76,7 @@ function applyDomainPayload(payload) {
     if (!domainColors[g.name]) domainColors[g.name] = domainPalette[idx % domainPalette.length];
   });
   renderDomains();
+  if (state.tab === 'board' && typeof renderDomainBoard === 'function') renderDomainBoard();
 }
 data.focus = data.options.focus || [];
 const count = Object.fromEntries(Object.entries(S).map(([k, v]) => [k, v.count]));
@@ -90,6 +103,7 @@ const colors = {
   lectures: '#ff92ad',
   books: '#e7c579',
   refs: '#ffae68',
+  shared_vault: '#82e6a8',
 };
 const rels = {
   wikilink: '双链',
@@ -135,7 +149,8 @@ const kinds = { note: '笔记', source: '文献', section: '章节', item: '条�
 const color = (i) => {
   const n = N[i];
   if (!n) return '#87d8f4';
-  if (state.colorByDomain && n.domain_group) return domainColor(n.domain_group);
+  if (state.mode !== 'study' && state.colorByDomain && n.domain_group)
+    return domainColor(n.domain_group);
   return colors[n.s] || '#87d8f4';
 };
 const name = (s) => S[s].name;
@@ -175,13 +190,20 @@ icon('plus', 'M5 12h14 M12 5v14');
 icon('fit', 'M4 9V4h5 M15 4h5v5 M20 15v5h-5 M9 20H4v-5 M9 12h6 M12 9v6');
 icon('labels', 'M4 7V4h16v3 M12 4v16 M8 20h8');
 const opts = data.options;
+const initialSources = data.focus.length
+  ? new Set(opts.sources || Object.keys(S))
+  : opts.sources
+    ? new Set(opts.sources)
+    : getStudySources();
+let studySourcesBackup = new Set(initialSources);
 const state = {
+  mode: 'study',
   tab: 'map',
   view: data.focus.length ? 'focus' : 'trunk',
   anchors: data.focus,
   radius: opts.radius || 1,
   limit: Math.min(500, opts.limit || 250),
-  sources: new Set(opts.sources || Object.keys(S)),
+  sources: new Set(initialSources),
   rels: new Set(opts.rels || Object.keys(rels)),
   temps: new Set(Object.keys(temperatures)),
   stubs: opts.stubs !== false,
@@ -194,6 +216,8 @@ const state = {
   domain: null,
   project: null,
   colorByDomain: (D.groups || []).length > 0,
+  batchMode: false,
+  selectedUids: new Set(),
 };
 if (opts.cold === false) state.temps.delete('cold');
 const historyStack = [];
@@ -206,6 +230,7 @@ async function project() {
   const view = state.view;
   hover = null;
   $('counter').textContent = '读取中…';
+  $('backToBoard').hidden = !(state.tab === 'map' && state.mode === 'research');
   const pano = view === 'overview';
   const result = await api(
     pano ? 'panorama' : 'graph',
@@ -251,33 +276,111 @@ function refresh() {
   cancel('view');
   layers();
   if (state.tab === 'map') project();
+  else if (state.tab === 'board') renderDomainBoard();
   else if (state.tab === 'list') catalog();
   else analysis();
+}
+function updateNavActive() {
+  $('studyTab').classList.toggle('active', state.tab === 'map' && state.mode === 'study');
+  $('researchTab').classList.toggle(
+    'active',
+    state.tab === 'board' || (state.tab === 'map' && state.mode === 'research'),
+  );
+  $('listTab').classList.toggle('active', state.tab === 'list');
+  $('gapTab').classList.toggle('active', state.tab === 'gap');
 }
 function tab(id) {
   cancel('view');
   state.tab = id;
   if (id !== 'list' && id !== 'gap') merge('list');
+  if (id !== 'list') {
+    state.batchMode = false;
+    state.selectedUids.clear();
+  }
   state.page = 0;
   for (const [key, body] of [
     ['map', 'map'],
+    ['board', 'domainBoard'],
     ['list', 'catalog'],
     ['gap', 'analysis'],
   ]) {
-    $(key + 'Tab').classList.toggle('active', key === id);
     $(body).hidden = key !== id;
   }
+  $('backToBoard').hidden = !(id === 'map' && state.mode === 'research');
+  updateNavActive();
   $('side').classList.remove('visible');
   closeDetail(false);
   refresh();
 }
+function switchToStudy() {
+  state.mode = 'study';
+  state.domainGroup = null;
+  state.domain = null;
+  state.project = null;
+  state.sources = new Set(studySourcesBackup.size ? studySourcesBackup : getStudySources());
+  tab('map');
+}
+function switchToResearchBoard() {
+  if (state.mode === 'study' && state.tab === 'map') studySourcesBackup = new Set(state.sources);
+  state.mode = 'research';
+  tab('board');
+}
+function enterResearchGraph({
+  domainGroup = null,
+  domain = null,
+  project = null,
+  focusUid = null,
+  keepDomain = false,
+} = {}) {
+  if (state.mode === 'study' && state.tab === 'map') studySourcesBackup = new Set(state.sources);
+  state.mode = 'research';
+  state.sources = getResearchSources();
+  state.colorByDomain = true;
+  if (!keepDomain) {
+    state.domainGroup = domainGroup;
+    state.domain = domain;
+    state.project = project;
+  }
+  if (focusUid) {
+    navigate('focus', [focusUid]);
+    detail(focusUid);
+  } else {
+    navigate('trunk', []);
+  }
+}
+function jumpToStudyNote(noteUid) {
+  state.mode = 'study';
+  state.sources = getStudySources();
+  state.sources.add('main');
+  studySourcesBackup = new Set(state.sources);
+  state.domainGroup = null;
+  state.domain = null;
+  state.project = null;
+  state.radius = 2;
+  focusNode(noteUid);
+}
+function jumpToResearchForNote(noteUid) {
+  if (state.mode === 'study' && state.tab === 'map') studySourcesBackup = new Set(state.sources);
+  state.mode = 'research';
+  state.sources = getResearchSources();
+  state.domainGroup = null;
+  state.domain = null;
+  state.project = null;
+  state.colorByDomain = true;
+  state.radius = 2;
+  focusNode(noteUid);
+}
 function navigate(view, anchors = []) {
   if (state.view !== view || view === 'focus' || state.tab !== 'map') {
     historyStack.push({
+      mode: state.mode,
       view: state.view,
       anchors: state.anchors,
       radius: state.radius,
       tab: state.tab,
+      domainGroup: state.domainGroup,
+      domain: state.domain,
+      project: state.project,
     });
     if (historyStack.length > 40) historyStack.shift();
   }
@@ -323,6 +426,7 @@ $('back').onclick = () => {
     tab(h.tab);
   }
 };
+$('backToBoard').onclick = switchToResearchBoard;
 for (const b of $('views').children) b.onclick = () => navigate(b.dataset.view);
 for (const b of $('hops').children)
   b.onclick = () => {
@@ -331,24 +435,66 @@ for (const b of $('hops').children)
     else if (state.view !== 'focus') navigate('ego');
     else refresh();
   };
-for (const id of ['map', 'list', 'gap']) $(id + 'Tab').onclick = () => tab(id);
+$('studyTab').onclick = switchToStudy;
+$('researchTab').onclick = switchToResearchBoard;
+$('listTab').onclick = () => tab('list');
+$('gapTab').onclick = () => tab('gap');
 $('menu').onclick = () => $('side').classList.toggle('visible');
+function syncSidebarLayout() {
+  const isResearch = state.tab === 'board' || (state.tab === 'map' && state.mode === 'research');
+  const srcSec = $('sourceSection');
+  const domSec = $('domainSection');
+  const advSlot = $('advSourceSlot');
+  if (isResearch) {
+    if (srcSec.parentElement !== advSlot) {
+      srcSec.classList.add('subSec');
+      advSlot.append(srcSec);
+    }
+  } else {
+    if (srcSec.parentElement !== $('side')) {
+      srcSec.classList.remove('subSec');
+      $('side').insertBefore(srcSec, domSec);
+    }
+  }
+  const nonDefault =
+    state.rels.size < Object.keys(rels).length ||
+    state.temps.size < Object.keys(temperatures).length ||
+    !state.stubs;
+  $('advFilterDot').hidden = !nonDefault;
+}
 function layers() {
+  syncSidebarLayout();
+  const isStudy = state.tab === 'map' && state.mode === 'study';
   const srcBox = $('sources');
   srcBox.replaceChildren();
   $('stubs').style.setProperty('--color', colors.refs);
   $('stubs').setAttribute('aria-pressed', state.stubs);
   $('stubs').classList.toggle('off', !state.stubs);
   $('stubs').querySelector('small').textContent = fmt(data.stats.stubs);
-  const order = ['main', 'zotero', 'papers', 'icloud', 'lectures', 'books', 'refs'];
-  for (const sid of Object.keys(S).sort((a, b) => order.indexOf(a) - order.indexOf(b))) {
+  const order = isStudy
+    ? ['main', 'icloud', 'lectures', 'books', 'shared_vault', 'papers', 'zotero', 'refs']
+    : ['main', 'zotero', 'papers', 'icloud', 'lectures', 'books', 'shared_vault', 'refs'];
+  const rankOf = (sid) => {
+    const idx = order.indexOf(sid);
+    return idx === -1 ? 99 : idx;
+  };
+  for (const sid of Object.keys(S).sort((a, b) => rankOf(a) - rankOf(b))) {
     const on = state.sources.has(sid);
-    const b = button('layer' + (on ? '' : ' off') + (sid === 'refs' ? ' stub' : ''), '', () => {
-      if (on) state.sources.delete(sid);
-      else state.sources.add(sid);
-      state.page = 0;
-      refresh();
-    });
+    const isStudySrc = STUDY_SOURCE_KEYS.includes(sid);
+    const b = button(
+      'layer' +
+        (on ? '' : ' off') +
+        (sid === 'refs' ? ' stub' : '') +
+        (isStudy && isStudySrc ? ' studyPrimary' : ''),
+      '',
+      () => {
+        if (on) state.sources.delete(sid);
+        else state.sources.add(sid);
+        if (isStudy) studySourcesBackup = new Set(state.sources);
+        state.page = 0;
+        refresh();
+      },
+    );
     b.setAttribute('aria-pressed', on);
     b.style.setProperty('--color', colors[sid] || '#91dcf7');
     const f = S[sid].files;
@@ -403,17 +549,13 @@ function layers() {
 }
 function renderDomains() {
   const sec = $('domainSection');
+  const isStudy = state.tab === 'map' && state.mode === 'study';
   const hasGroups = (D.groups || []).length > 0;
   const hasProjects = (D.projects || []).length > 0;
-  sec.hidden = !hasGroups && !hasProjects;
+  sec.hidden = isStudy || (!hasGroups && !hasProjects);
   const chip = $('domainChip');
-  const activeLabel = [
-    state.domain || state.domainGroup,
-    state.project,
-  ]
-    .filter(Boolean)
-    .join(' · ');
-  chip.hidden = !activeLabel;
+  const activeLabel = [state.domain || state.domainGroup, state.project].filter(Boolean).join(' · ');
+  chip.hidden = !activeLabel || state.tab !== 'map';
   if (activeLabel) chip.textContent = activeLabel + ' ×';
   if (sec.hidden) return;
   $('colorByDomain').classList.toggle('active', state.colorByDomain);
@@ -423,6 +565,10 @@ function renderDomains() {
     const activeGroup = state.domainGroup === g.name;
     const exactGroup = activeGroup && !state.domain;
     const b = button('domainItem' + (exactGroup ? ' active' : ''), '', () => {
+      if (state.tab === 'board') {
+        enterResearchGraph({ domainGroup: g.name });
+        return;
+      }
       if (exactGroup) {
         state.domainGroup = null;
         state.domain = null;
@@ -443,6 +589,10 @@ function renderDomains() {
       for (const sub of g.subs) {
         const activeSub = state.domain === sub.name;
         const sb = button('domainSub' + (activeSub ? ' active' : ''), '', () => {
+          if (state.tab === 'board') {
+            enterResearchGraph({ domainGroup: g.name, domain: sub.name });
+            return;
+          }
           state.domainGroup = g.name;
           state.domain = activeSub ? null : sub.name;
           state.sources.add('zotero');
@@ -464,6 +614,10 @@ function renderDomains() {
   for (const p of D.projects || []) {
     const on = state.project === p.name;
     const pb = button('projectChip' + (on ? ' active' : ''), p.name + ' · ' + fmt(p.count), () => {
+      if (state.tab === 'board') {
+        enterResearchGraph({ project: p.name });
+        return;
+      }
       state.project = on ? null : p.name;
       if (state.project) state.sources.add('zotero');
       state.page = 0;
@@ -477,12 +631,13 @@ function renderDomains() {
     if (pendingOverrides > 0) applyBtn.textContent = '应用暂存微调 (' + pendingOverrides + ')';
   }
 }
-$('syncZotero').onclick = async () => {
-  const btn = $('syncZotero');
-  if (btn.disabled) return;
-  btn.disabled = true;
-  const orig = btn.textContent;
-  btn.textContent = '同步中…';
+async function syncZoteroAction(btn) {
+  if (btn && btn.disabled) return;
+  const orig = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '同步中…';
+  }
   try {
     const res = await api('zotero-sync', {}, 'zotero-sync');
     if (res) {
@@ -493,33 +648,38 @@ $('syncZotero').onclick = async () => {
       }
       const ch = res.changes || {};
       const delta = (ch.added || 0) + (ch.changed || 0) + (ch.moved || 0) + (ch.missing || 0);
-      notice(delta ? 'Zotero 领域已同步（变更 ' + delta + ' 项）' : 'Zotero 领域已是最新');
+      notify(delta ? 'Zotero 领域已同步（变更 ' + delta + ' 项）' : 'Zotero 领域已是最新');
       refresh();
       if (state.selected) detail(state.selected);
     }
   } finally {
-    btn.disabled = false;
-    btn.textContent = orig;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = orig;
+    }
   }
-};
-$('applyOverrides').onclick = async () => {
-  const btn = $('applyOverrides');
-  if (btn.disabled) return;
-  btn.disabled = true;
-  btn.textContent = '应用中…';
+}
+async function applyOverridesAction(btn) {
+  if (btn && btn.disabled) return;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '应用中…';
+  }
   try {
     const res = await api('zotero-apply-overrides', {}, 'zotero-apply');
     if (res) {
       applyDomainPayload(res.domains);
-      notice(res.message || '已应用暂存微调');
+      notify(res.message || '已应用暂存微调');
       refresh();
       if (state.selected) detail(state.selected);
     }
   } finally {
-    btn.disabled = false;
+    if (btn) btn.disabled = false;
     renderDomains();
   }
-};
+}
+$('syncZotero').onclick = () => syncZoteroAction($('syncZotero'));
+$('applyOverrides').onclick = () => applyOverridesAction($('applyOverrides'));
 $('allDomains').onclick = $('domainChip').onclick = () => {
   state.domainGroup = null;
   state.domain = null;
@@ -536,6 +696,7 @@ $('colorByDomain').onclick = () => {
 $('all').onclick = () => {
   state.sources = new Set(Object.keys(S));
   state.stubs = true;
+  if (state.tab === 'map' && state.mode === 'study') studySourcesBackup = new Set(state.sources);
   refresh();
 };
 $('stubs').onclick = () => {
@@ -550,7 +711,7 @@ $('resetLinks').onclick = () => {
 $('clear').onclick = () => {
   state.temps = new Set(Object.keys(temperatures));
   state.rels = new Set(Object.keys(rels));
-  state.sources = new Set(Object.keys(S));
+  state.sources = state.mode === 'study' ? getStudySources() : getResearchSources();
   state.stubs = true;
   state.domainGroup = null;
   state.domain = null;

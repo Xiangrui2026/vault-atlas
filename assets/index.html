@@ -15,23 +15,40 @@
     <circle cx="18" cy="18" r="3.3" fill="#b6fff1"/><circle cx="31" cy="9" r="3" fill="#91f9df"/>
     </svg><strong>知识星图</strong><small>ATLAS</small>
   </div>
-  <nav><button id="mapTab">关系图谱</button><button id="listTab">资料索引</button><button id="gapTab">盲区分析</button></nav>
+  <nav>
+    <button id="studyTab">学习星图</button>
+    <button id="researchTab">科研领域</button>
+    <button id="listTab">资料索引</button>
+    <button id="gapTab">盲区分析</button>
+  </nav>
   <div id="searchBox"><span id="glass"></span><input id="query" type="search" placeholder="搜索笔记、章节、DOI…" autocomplete="off" aria-label="搜索全库"><kbd>Ctrl K</kbd><div id="results" hidden></div></div>
   <div class="headerTools"><button id="basket">待入库</button><button id="info" title="查看清点时间、覆盖范围与操作帮助"><i></i>本地服务</button></div>
 </header>
 <main inert>
   <aside id="side">
     <div class="numbers"><div><small>节点总数</small><b id="numN"></b></div><div><small>关系总数</small><b id="numE"></b></div></div>
-    <section><h3>来源图层<button id="all">全部开启</button></h3><div id="sources"></div></section>
-    <section id="domainSection" hidden><h3>研究领域<span class="headActions"><button id="syncZotero" title="从 Zotero 同步最新领域与项目标签">同步</button><button id="colorByDomain" title="按 Domain 组着色">分色</button><button id="allDomains">全部</button></span></h3><div id="domains"></div><div id="projectsWrap" hidden><div class="subHead">项目标签</div><div id="projects"></div></div><button id="applyOverrides" class="applyOverridesBtn" hidden></button></section>
-    <section><h3>关系类型<button id="resetLinks">重置</button></h3><div id="relations"></div></section>
-    <section><h3>阅读状态</h3><div id="states"></div><button id="stubs" class="layer stub" aria-pressed="true"><i class="dot"></i>虚引用<small></small><i class="switch"></i></button></section>
+    <section id="sourceSection"><h3>来源图层<button id="all">全部开启</button></h3><div id="sources"></div></section>
+    <section id="domainSection" hidden>
+      <h3>研究领域<span class="headActions"><button id="syncZotero" title="从 Zotero 同步最新领域与项目标签">同步</button><button id="colorByDomain" title="按 Domain 组着色">分色</button><button id="allDomains">全部</button></span></h3>
+      <div id="domains"></div>
+      <div id="projectsWrap" hidden><div class="subHead">项目标签</div><div id="projects"></div></div>
+      <button id="applyOverrides" class="applyOverridesBtn" hidden></button>
+    </section>
+    <details id="advFilters" class="sideDrawer">
+      <summary><span>高级筛选</span><i id="advFilterDot" class="filterDot" hidden title="已启用非默认筛选"></i></summary>
+      <div class="drawerBody">
+        <div id="advSourceSlot"></div>
+        <section class="subSec"><h3>关系类型<button id="resetLinks">重置</button></h3><div id="relations"></div></section>
+        <section class="subSec"><h3>阅读状态</h3><div id="states"></div><button id="stubs" class="layer stub" aria-pressed="true"><i class="dot"></i>虚引用<small></small><i class="switch"></i></button></section>
+      </div>
+    </details>
     <footer><span id="time"></span><button id="guide" title="操作指南" aria-label="操作指南">?</button></footer>
   </aside>
   <div id="workspace">
     <div id="map">
       <canvas id="sky" tabindex="0" aria-label="知识图谱，使用搜索框定位节点或切换至资料索引查看列表"></canvas>
       <div id="topBar">
+        <button class="bar" id="backToBoard" hidden>← 领域总览</button>
         <div id="views" class="bar"><button data-view="trunk">主干</button><button data-view="overview">全景</button><button data-view="ego">邻域</button><button data-view="papers">引文</button></div>
         <div class="bar" id="hops"><button data-radius="1">1 跳</button><button data-radius="2">2 跳</button></div>
         <button class="bar" id="back">返回</button>
@@ -42,6 +59,7 @@
       <div id="counter">正在读取本地索引…</div>
       <div id="empty" hidden>当前筛选下没有可见节点<button id="clear">重置筛选</button></div>
     </div>
+    <section id="domainBoard" hidden></section>
     <section id="catalog" hidden></section>
     <section id="analysis" hidden></section>
     <aside id="detail" hidden></aside>

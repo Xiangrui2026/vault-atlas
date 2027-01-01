@@ -1,3 +1,7 @@
+function isZoteroRecordUid(i) {
+  const n = N[i];
+  return !!(n && n.s === 'zotero' && typeof i === 'string' && i.startsWith('zotero:') && n.b === undefined);
+}
 function row(i, subtitle, fn = () => focusNode(i), tag = true) {
   const n = N[i],
     r = button('row', '', fn);
@@ -37,7 +41,7 @@ function closeDetail(refit = true) {
   $('detail').hidden = true;
   $('detail').replaceChildren();
   state.selected = null;
-  if (refit) fit();
+  if (refit && state.tab === 'map') fit();
 }
 function link(title, url, primary = false) {
   const a = el('a', 'action' + (primary ? ' primary' : ''), title);
@@ -52,6 +56,137 @@ function editionLabel(i, edge) {
   if (rel !== 'equivalent' || status !== 'verified' || !evidence?.startsWith('中英对照 · '))
     return '';
   return from === i ? '英文原版' : '中译本';
+}
+function renderDomainBoard() {
+  const box = $('domainBoard');
+  box.replaceChildren();
+  const head = el('div', 'boardHead');
+  const titleWrap = el('div', 'boardTitleWrap');
+  titleWrap.append(el('h2', '', '科研领域总览'));
+  const statusPill = el('span', 'syncStatus' + (pendingOverrides > 0 ? ' pending' : ''));
+  statusPill.append(
+    el('i', 'statusDot'),
+    pendingOverrides > 0
+      ? '有 ' + fmt(pendingOverrides) + ' 条微调待应用'
+      : '已与 Zotero 同步 · ' + fmt(D.total || 0) + ' 篇',
+  );
+  titleWrap.append(statusPill);
+  const headBtns = el('div', 'boardActions');
+  const syncBtn = button('action', '同步 Zotero', () => syncZoteroAction(syncBtn));
+  headBtns.append(syncBtn);
+  if (pendingOverrides > 0) {
+    const applyBtn = button('action warnBtn', '应用暂存微调 (' + pendingOverrides + ')', () =>
+      applyOverridesAction(applyBtn),
+    );
+    headBtns.append(applyBtn);
+  }
+  headBtns.append(
+    button('action primary', '全部文献图谱', () => enterResearchGraph()),
+    button('action', '全部资料索引', () => {
+      state.domainGroup = null;
+      state.domain = null;
+      state.project = null;
+      state.sources = new Set(['zotero']);
+      state.filter = 'record';
+      tab('list');
+    }),
+  );
+  head.append(titleWrap, headBtns);
+  box.append(head);
+
+  if (D.projects?.length) {
+    const strip = el('div', 'projectStrip');
+    strip.append(el('span', 'stripLabel', '项目标签'));
+    const chips = el('div', 'stripChips');
+    for (const p of D.projects) {
+      const btn = button('projectChip', p.name + ' · ' + fmt(p.count), () =>
+        enterResearchGraph({ project: p.name }),
+      );
+      btn.title = '进入 ' + p.name + ' 项目图谱';
+      chips.append(btn);
+    }
+    strip.append(chips);
+    box.append(strip);
+  }
+
+  const groups = [...(D.groups || [])];
+  if (!groups.length) {
+    const empty = el('div', 'boardEmpty');
+    empty.append(
+      el('p', '', '暂未索引到 Zotero 研究领域分类。'),
+      button('action primary', '同步 Zotero 领域', (e) => syncZoteroAction(e.currentTarget)),
+    );
+    box.append(empty);
+    return;
+  }
+
+  // Place "99 · 通识与课程资料" visually subdued at the end so scientific Domains stand out.
+  const isGeneralGroup = (name) => /^99\b/.test(name) || name.includes('通识与课程');
+  groups.sort((a, b) => Number(isGeneralGroup(a.name)) - Number(isGeneralGroup(b.name)));
+
+  const grid = el('div', 'domainGrid');
+  for (const g of groups) {
+    const subdued = isGeneralGroup(g.name);
+    const card = el('article', 'domainCard' + (subdued ? ' subdued' : ''));
+    card.style.setProperty('--accent', domainColor(g.name));
+
+    const cHead = el('div', 'cardHead');
+    const cTitle = el('div', 'cardTitle');
+    cTitle.append(el('i', 'dot'), el('h3', '', g.name));
+    const cStats = el('div', 'cardStats');
+    cStats.append(el('span', 'statCount', fmt(g.count) + ' 篇'));
+    if (g.linked_notes > 0) {
+      cStats.append(el('span', 'statNotes', '关联笔记 ' + fmt(g.linked_notes)));
+    }
+    cHead.append(cTitle, cStats);
+    card.append(cHead);
+
+    if (g.subs?.length) {
+      const subPills = el('div', 'subPills');
+      for (const sub of g.subs) {
+        const sp = button('subPill', '', () =>
+          enterResearchGraph({ domainGroup: g.name, domain: sub.name }),
+        );
+        sp.title = '进入「' + sub.name + '」图谱';
+        sp.append(el('span', '', sub.label), el('small', '', fmt(sub.count)));
+        subPills.append(sp);
+      }
+      card.append(subPills);
+    }
+
+    if (Array.isArray(g.recent) && g.recent.length) {
+      const recWrap = el('div', 'recentList');
+      recWrap.append(el('div', 'recentLabel', '近期文献'));
+      for (const r of g.recent.slice(0, 3)) {
+        const item = button('recentItem', '', () =>
+          enterResearchGraph({ focusUid: r.uid, domainGroup: g.name }),
+        );
+        item.title = r.title;
+        item.append(el('span', 'recentTitle', r.title));
+        if (r.year) item.append(el('small', '', String(r.year)));
+        recWrap.append(item);
+      }
+      card.append(recWrap);
+    }
+
+    const foot = el('div', 'cardActions');
+    foot.append(
+      button('action primary', '进入图谱', () => enterResearchGraph({ domainGroup: g.name })),
+      button('action', '批量整理', () => {
+        state.domainGroup = g.name;
+        state.domain = null;
+        state.project = null;
+        state.sources = new Set(['zotero']);
+        state.filter = 'record';
+        state.batchMode = true;
+        state.selectedUids.clear();
+        tab('list');
+      }),
+    );
+    card.append(foot);
+    grid.append(card);
+  }
+  box.append(grid);
 }
 async function detail(i) {
   const result = await api('detail', { uid: i }, 'detail');
@@ -72,6 +207,58 @@ async function detail(i) {
   top.append(el('i', 'swatch'), src(i) + '  /  ' + label(i));
   box.append(close, top, el('h2', '', n.t));
   if (n.b !== undefined) box.append(button('action', '↗ ' + book.t, () => focusNode(n.b)));
+
+  // Seamless Cross-Mode Bridge (Paper <-> Foundational Study Notes)
+  const linkedMainNotes = [];
+  const linkedZoteroPapers = [];
+  const seenBridge = new Set();
+  for (const edge of result.edges || []) {
+    const other = edge[0] === i ? edge[1] : edge[0];
+    if (seenBridge.has(other) || !N[other]) continue;
+    seenBridge.add(other);
+    if (n.s === 'zotero' && N[other].s === 'main') linkedMainNotes.push(other);
+    else if (n.s === 'main' && N[other].s === 'zotero') linkedZoteroPapers.push(other);
+  }
+  if (n.s === 'zotero' && linkedMainNotes.length) {
+    const bridge = el('div', 'bridgeBox toStudy');
+    const bHead = el('div', 'bridgeHead');
+    bHead.append(
+      el('strong', '', '关联基础笔记'),
+      el('small', '', linkedMainNotes.length + ' 篇'),
+    );
+    const bList = el('div', 'bridgeList');
+    for (const noteUid of linkedMainNotes.slice(0, 4)) {
+      bList.append(
+        button('bridgeChip', N[noteUid].t, () => jumpToStudyNote(noteUid)),
+      );
+    }
+    const goBtn = button('action primary bridgeBtn', '→ 进入基础学习网络', () =>
+      jumpToStudyNote(linkedMainNotes[0]),
+    );
+    bridge.append(bHead, bList, goBtn);
+    box.append(bridge);
+  } else if (n.s === 'main' && linkedZoteroPapers.length) {
+    const bridge = el('div', 'bridgeBox toResearch');
+    const bHead = el('div', 'bridgeHead');
+    bHead.append(
+      el('strong', '', '关联科研论文'),
+      el('small', '', linkedZoteroPapers.length + ' 篇'),
+    );
+    const bList = el('div', 'bridgeList');
+    for (const pUid of linkedZoteroPapers.slice(0, 4)) {
+      bList.append(
+        button('bridgeChip', N[pUid].t, () =>
+          enterResearchGraph({ focusUid: pUid }),
+        ),
+      );
+    }
+    const goBtn = button('action primary bridgeBtn', '→ 查看关联科研论文', () =>
+      jumpToResearchForNote(i),
+    );
+    bridge.append(bHead, bList, goBtn);
+    box.append(bridge);
+  }
+
   const domPaths = n.domains?.length
     ? n.domains
     : n.domain
@@ -80,7 +267,7 @@ async function detail(i) {
         ? [n.domain_group]
         : [];
   const projTags = n.projects || [];
-  const isZoteroRecord = n.s === 'zotero' && i.startsWith('zotero:') && n.b === undefined;
+  const isZoteroRecord = isZoteroRecordUid(i);
   let editForm = null;
   if (domPaths.length || projTags.length || isZoteroRecord) {
     const badges = el('div', 'domainBadges');
@@ -158,7 +345,7 @@ async function detail(i) {
         );
         if (res) {
           applyDomainPayload(res.domains);
-          notice(res.message || '微调已保存');
+          notify(res.message || '微调已保存');
           refresh();
           detail(i);
         }
@@ -314,7 +501,7 @@ async function detail(i) {
   box.append(actions);
   if (n.possible) {
     box.append(el('h3', 'divider', '待确认匹配'));
-    for (const u of n.possible) if (N[u]) box.append(row(byUID.get(u)));
+    for (const u of n.possible) if (N[u]) box.append(row(u));
   }
   const filtersByRel = { all: '全部', refs: '参考文献', citing: '被引', children: '下级' };
   const part = el('div', 'line'),
@@ -378,10 +565,10 @@ async function detail(i) {
   box.append(el('h3', 'divider', '直接关系 · 全部图层'), part, related);
   if (!result.counts.all) para('暂未发现直接关系。');
   show(result);
-  if (wasClosed && state.view !== 'overview' && points.length) fit();
-  else invalidate();
+  if (wasClosed && state.tab === 'map' && state.view !== 'overview' && points.length) fit();
+  else if (state.tab === 'map') invalidate();
 }
-function paged(box, result, subtitle) {
+function paged(box, result, subtitle, batchOpts = null) {
   const list = result.ids;
   const size = 60;
   state.page = clamp(state.page, 0, Math.max(0, Math.ceil(result.total / size) - 1));
@@ -408,7 +595,28 @@ function paged(box, result, subtitle) {
     next,
   );
   box.append(pager);
-  for (const i of list) box.append(row(i, subtitle?.(i)));
+  for (const i of list) {
+    if (batchOpts?.active && isZoteroRecordUid(i)) {
+      const wrap = el('div', 'rowWrap' + (state.selectedUids.has(i) ? ' selected' : ''));
+      const lbl = el('label', 'checkCell');
+      const cb = el('input', 'rowCheck');
+      cb.type = 'checkbox';
+      cb.checked = state.selectedUids.has(i);
+      cb.dataset.uid = i;
+      cb.setAttribute('aria-label', '选择 ' + (N[i]?.t || i));
+      cb.onchange = () => {
+        if (cb.checked) state.selectedUids.add(i);
+        else state.selectedUids.delete(i);
+        wrap.classList.toggle('selected', cb.checked);
+        batchOpts.onSelectionChange?.();
+      };
+      lbl.append(cb);
+      wrap.append(lbl, row(i, subtitle?.(i)));
+      box.append(wrap);
+    } else {
+      box.append(row(i, subtitle?.(i)));
+    }
+  }
   if (!result.total) box.append(el('p', '', '当前筛选下没有条目。'));
   if (result.total > size) {
     const last = pager.cloneNode(true);
@@ -428,7 +636,17 @@ async function catalog() {
   merge('list', result.nodes);
   const box = $('catalog');
   box.replaceChildren();
+  const pageZoteroUids = result.ids.filter(isZoteroRecordUid);
+  const canBatch =
+    TAXONOMY.length > 0 &&
+    (pageZoteroUids.length > 0 || (state.sources.has('zotero') && ['all', 'record'].includes(state.filter)));
+  if (!canBatch && state.batchMode) {
+    state.batchMode = false;
+    state.selectedUids.clear();
+  }
+
   const top = el('div', 'catalogHead'),
+    controls = el('div', 'catalogControls'),
     filter = el('select');
   filter.setAttribute('aria-label', '资料类型');
   for (const [key, title] of Object.entries({
@@ -455,11 +673,26 @@ async function catalog() {
     state.page = 0;
     catalog();
   };
-  top.append(el('h2', '', '资料索引'), filter);
+  if (canBatch) {
+    const batchToggle = button(
+      'action batchToggle' + (state.batchMode ? ' active' : ''),
+      state.batchMode ? '退出批量微调' : '批量微调领域',
+      () => {
+        state.batchMode = !state.batchMode;
+        if (!state.batchMode) state.selectedUids.clear();
+        catalog();
+      },
+    );
+    controls.append(batchToggle);
+  }
+  controls.append(filter);
+  top.append(el('h2', '', '资料索引'), controls);
   box.append(top);
+
+  const activeChips = el('div', 'line');
   if (state.catalogQuery) {
     const q = state.catalogQuery;
-    box.append(
+    activeChips.append(
       button('action', '搜索 “' + q + '” ×', () => {
         state.catalogQuery = '';
         state.page = 0;
@@ -469,7 +702,7 @@ async function catalog() {
   }
   if (state.domain || state.domainGroup || state.project) {
     const labelText = [state.domain || state.domainGroup, state.project].filter(Boolean).join(' · ');
-    box.append(
+    activeChips.append(
       button('action', '领域：' + labelText + ' ×', () => {
         state.domain = null;
         state.domainGroup = null;
@@ -479,7 +712,129 @@ async function catalog() {
       }),
     );
   }
-  paged(box, result);
+  if (activeChips.childElementCount) box.append(activeChips);
+
+  let updateBatchState = null;
+  if (state.batchMode && canBatch) {
+    const bar = el('div', 'batchBar');
+    const infoRow = el('div', 'batchMeta');
+    const countSpan = el('strong', 'batchCount', '');
+    const selectAllBtn = button('action', '全选本页', () => {
+      const allSelected =
+        pageZoteroUids.length > 0 && pageZoteroUids.every((u) => state.selectedUids.has(u));
+      if (allSelected) {
+        for (const u of pageZoteroUids) state.selectedUids.delete(u);
+      } else {
+        for (const u of pageZoteroUids) state.selectedUids.add(u);
+      }
+      for (const cb of box.querySelectorAll('.rowCheck')) {
+        const checked = state.selectedUids.has(cb.dataset.uid);
+        cb.checked = checked;
+        cb.closest('.rowWrap')?.classList.toggle('selected', checked);
+      }
+      updateBatchState();
+    });
+    const clearSelBtn = button('action', '清空', () => {
+      state.selectedUids.clear();
+      for (const cb of box.querySelectorAll('.rowCheck')) {
+        cb.checked = false;
+        cb.closest('.rowWrap')?.classList.remove('selected');
+      }
+      updateBatchState();
+    });
+    infoRow.append(countSpan, selectAllBtn, clearSelBtn);
+
+    const formRow = el('div', 'batchFields');
+    const domSel = el('select', 'domainSelect');
+    domSel.id = 'batchDomainSelect';
+    domSel.setAttribute('aria-label', '目标研究领域');
+    const keepOpt = el('option', '', '不更改领域');
+    keepOpt.value = '';
+    domSel.append(keepOpt);
+    for (const g of TAXONOMY) {
+      const og = el('optgroup');
+      og.label = g.name;
+      for (const sd of g.subdomains || []) {
+        const opt = el('option', '', sd);
+        opt.value = g.name + ' / ' + sd;
+        og.append(opt);
+      }
+      domSel.append(og);
+    }
+
+    const addInput = el('input', 'projInput');
+    addInput.id = 'batchAddProj';
+    addInput.type = 'text';
+    addInput.placeholder = '添加项目标签 (如 proj/chempilot)';
+
+    const remInput = el('input', 'projInput');
+    remInput.id = 'batchRemProj';
+    remInput.type = 'text';
+    remInput.placeholder = '移除项目标签';
+
+    const applyBtn = button('action primary', '应用批量微调', async () => {
+      const uids = [...state.selectedUids];
+      if (!uids.length) {
+        notify('请先勾选需要微调的文献', true);
+        return;
+      }
+      if (uids.length > 200) {
+        notify('单次最多批量微调 200 篇文献', true);
+        return;
+      }
+      const chosen = domSel.value || '';
+      const sep = chosen.indexOf(' / ');
+      const domain_group = sep >= 0 ? chosen.slice(0, sep) : null;
+      const sub_domain = sep >= 0 ? chosen.slice(sep + 3) : null;
+      const add_projects = addInput.value
+        .split(/[,，\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const remove_projects = remInput.value
+        .split(/[,，\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (!domain_group && !add_projects.length && !remove_projects.length) {
+        notify('请选择目标领域或填写添加/移除的项目标签', true);
+        return;
+      }
+      applyBtn.disabled = true;
+      applyBtn.textContent = '应用中…';
+      try {
+        const res = await api(
+          'zotero-domain-batch-edit',
+          { uids, domain_group, sub_domain, add_projects, remove_projects },
+          'domain-batch-edit',
+        );
+        if (res) {
+          applyDomainPayload(res.domains);
+          notify(res.message || '批量微调已应用');
+          state.selectedUids.clear();
+          catalog();
+        }
+      } finally {
+        applyBtn.disabled = false;
+        applyBtn.textContent = '应用批量微调';
+      }
+    });
+
+    formRow.append(domSel, addInput, remInput, applyBtn);
+    bar.append(infoRow, formRow);
+    box.append(bar);
+
+    updateBatchState = () => {
+      const n = state.selectedUids.size;
+      countSpan.textContent = '已选 ' + fmt(n) + ' 篇';
+      clearSelBtn.hidden = n === 0;
+      const allPage =
+        pageZoteroUids.length > 0 && pageZoteroUids.every((u) => state.selectedUids.has(u));
+      selectAllBtn.textContent = allPage ? '取消全选本页' : '全选本页';
+      applyBtn.disabled = n === 0;
+    };
+    updateBatchState();
+  }
+
+  paged(box, result, null, { active: state.batchMode && canBatch, onSelectionChange: updateBatchState });
 }
 async function analysis() {
   const result = await api('gaps', { ...filters(), gap: state.gap, page: state.page }, 'view');
@@ -620,6 +975,10 @@ function help() {
   box.replaceChildren(el('h2', '', '本地知识星图'));
   const part = (title, body) => box.append(el('h3', '', title), el('p', '', body));
   part(
+    '双模式工作台',
+    '「学习星图」聚焦主库笔记、书库与讲义；「科研领域」提供 Zotero 研究领域总览与项目视图，并支持在详情面板中一键跨模式跳转关联基础笔记或科研论文。',
+  );
+  part(
     '操作',
     '滚轮缩放，拖动画布或节点。单击查看证据，双击展开邻域。Ctrl K 在全部图层搜索标题、别名、作者与标识。点击结果会开启目标图层。',
   );
@@ -627,7 +986,7 @@ function help() {
     '显示范围',
     '主干展示连接样本。全景按来源分区，每个点代表最多 100 条记录，点击可逐页浏览。邻域按跳数与优先级展开，最多显示 ' +
       state.limit +
-      ' 个节点。资料索引可分页浏览全部节点。关系开关控制连线和邻域扩展。',
+      ' 个节点。资料索引支持分页浏览与批量微调 Zotero 领域/项目标签。',
   );
   for (const s of Object.values(S)) {
     const f = s.files;
@@ -636,7 +995,7 @@ function help() {
   }
   part(
     '图例',
-    '颜色代表来源，大小代表当前连接数。空心、半实心、实心分别表示冷、温、热或已核验。虚线空心圆代表未入库文献。箭头从引用方指向被引方。',
+    '颜色代表来源（科研模式下可按研究领域分色），大小代表当前连接数。空心、半实心、实心分别表示冷、温、热或已核验。虚线空心圆代表未入库文献。箭头从引用方指向被引方。',
   );
   part(
     '最近清点',
