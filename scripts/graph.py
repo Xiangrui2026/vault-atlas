@@ -1,11 +1,91 @@
 """On-demand SQLite projection shared by the command line and loopback viewer."""
 
 import json
+import os
 import re
+import sqlite3
 from collections import defaultdict
+from pathlib import Path
 from urllib.parse import quote
 
 from web_index import fold, refresh
+
+DISCIPLINE_SPECS = [
+    {
+        "key": "chemistry",
+        "label": "化学 · Chemistry",
+        "short": "化学",
+        "color": "#55dfcc",
+        "note_tags": (
+            "chemistry",
+            "physical-chemistry",
+            "structural-chemistry",
+            "organic-chemistry",
+            "inorganic-chemistry",
+            "analytical-chemistry",
+            "ChO",
+        ),
+        "sub_tags": (
+            "physical-chemistry",
+            "inorganic-chemistry",
+            "analytical-chemistry",
+            "structural-chemistry",
+            "organic-chemistry",
+        ),
+        "folder_prefixes": ("chem/",),
+        "query": "化学",
+    },
+    {
+        "key": "math",
+        "label": "数学 · Mathematics",
+        "short": "数学",
+        "color": "#65a9ff",
+        "note_tags": (
+            "math",
+            "analysis",
+            "calculus",
+            "ODE",
+            "algebra",
+            "geometry",
+            "primary-math",
+            "estimate",
+        ),
+        "sub_tags": ("analysis", "calculus", "ODE", "algebra", "geometry", "estimate"),
+        "folder_prefixes": ("math/",),
+        "query": "数学",
+    },
+    {
+        "key": "physics",
+        "label": "物理 · Physics",
+        "short": "物理",
+        "color": "#ff92ad",
+        "note_tags": ("physics",),
+        "sub_tags": (),
+        "folder_prefixes": ("physics/",),
+        "query": "物理",
+    },
+    {
+        "key": "cs_ai",
+        "label": "计算机与 AI · CS & AI",
+        "short": "AI & CS",
+        "color": "#af98ff",
+        "note_tags": ("CS", "AI", "Git", "tool"),
+        "sub_tags": ("AI", "CS", "tool"),
+        "folder_prefixes": ("cs/", "ai/"),
+        "query": "AI",
+    },
+    {
+        "key": "other",
+        "label": "通识、思考与库内资料",
+        "short": "通识与思考",
+        "color": "#e7c579",
+        "note_tags": ("thinking", "university", "education", "文化素养", "life"),
+        "sub_tags": ("university", "thinking", "education", "paper-reading"),
+        "folder_prefixes": (),
+        "query": "",
+    },
+]
+DISCIPLINE_BY_KEY = {d["key"]: d for d in DISCIPLINE_SPECS}
 
 ORDER = "pri DESC,degree DESC,uid"
 ALL = ("wikilink", "contains", "cites", "equivalent", "depends_on", "generalizes")
@@ -58,6 +138,42 @@ def visibility(opt):
             "uid IN (SELECT uid FROM nodes WHERE EXISTS (SELECT 1 FROM json_each(coalesce(json_extract(extra,'$.projects'),'[]')) WHERE value=?))"
         )
         args.append(opt["project"])
+    disc_key = opt.get("discipline")
+    if disc_key and disc_key in DISCIPLINE_BY_KEY:
+        spec = DISCIPLINE_BY_KEY[disc_key]
+        if disc_key != "other":
+            or_parts = []
+            if spec["note_tags"]:
+                or_parts.append(
+                    f"EXISTS (SELECT 1 FROM json_each(coalesce(n.tags_json,'[]')) WHERE value IN ({marks(spec['note_tags'])}))"
+                )
+                args.extend(spec["note_tags"])
+            for pref in spec["folder_prefixes"]:
+                like_pat = pref + "%"
+                or_parts.append("lower(replace(coalesce(n.path,''),'\\','/')) LIKE ?")
+                args.append(like_pat)
+                or_parts.append(
+                    "n.book_uid IN (SELECT b.uid FROM nodes b WHERE lower(replace(coalesce(b.path,''),'\\','/')) LIKE ?)"
+                )
+                args.append(like_pat)
+            if or_parts:
+                tests.append(f"uid IN (SELECT n.uid FROM nodes n WHERE {' OR '.join(or_parts)})")
+        else:
+            all_primary_tags = [t for d in DISCIPLINE_SPECS[:-1] for t in d["note_tags"]]
+            all_primary_prefs = [p for d in DISCIPLINE_SPECS[:-1] for p in d["folder_prefixes"]]
+            excl = [
+                f"EXISTS (SELECT 1 FROM json_each(coalesce(n.tags_json,'[]')) WHERE value IN ({marks(all_primary_tags)}))"
+            ]
+            args.extend(all_primary_tags)
+            for pref in all_primary_prefs:
+                like_pat = pref + "%"
+                excl.append("lower(replace(coalesce(n.path,''),'\\','/')) LIKE ?")
+                args.append(like_pat)
+                excl.append(
+                    "n.book_uid IN (SELECT b.uid FROM nodes b WHERE lower(replace(coalesce(b.path,''),'\\','/')) LIKE ?)"
+                )
+                args.append(like_pat)
+            tests.append(f"uid IN (SELECT n.uid FROM nodes n WHERE NOT ({' OR '.join(excl)}))")
     return " AND ".join(tests), args
 
 
@@ -450,7 +566,121 @@ class Graph:
                 (uid,),
             )
         )
-        return dict(nodes=self.serialize(ids), edges=edges, editions=editions, counts=counts)
+        preview = self._preview(uid) if (page == 0 and category == "all") else None
+        return dict(
+            nodes=self.serialize(ids),
+            edges=edges,
+            editions=editions,
+            counts=counts,
+            preview=preview,
+        )
+
+    def _preview(self, uid):
+        """Return a fast, safe inline preview (note excerpt, Zotero abstract, or warm/hot page text)."""
+        row = self.k.one(
+            "SELECT source_id, node_type, path, book_uid, pdf_start, extra FROM nodes WHERE uid=?",
+            uid,
+        )
+        if not row:
+            return None
+        sid, kind, rel_path, book_uid, pdf_start, extra_raw = row
+        # 1. Markdown note preview (main / shared_vault)
+        if kind == "note" and rel_path and sid in self.k.sources:
+            try:
+                root = Path(self.k.sources[sid]["path"]).resolve()
+                target = (root / rel_path).resolve()
+                if target.is_relative_to(root) and target.is_file():
+                    raw = target.read_text(encoding="utf-8", errors="ignore")
+                    body = raw
+                    if body.startswith("---"):
+                        end_fm = body.find("\n---", 3)
+                        if end_fm != -1:
+                            body = body[end_fm + 4 :]
+                    headings = [
+                        m.group(2).strip()
+                        for m in re.finditer(r"^(#{1,4})\s+(.+)$", body, re.M)
+                    ][:8]
+                    lines = [ln.strip() for ln in body.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+                    excerpt = "\n".join(lines)[:760].strip()
+                    if excerpt or headings:
+                        return {
+                            "kind": "note",
+                            "label": "笔记正文预览",
+                            "headings": headings,
+                            "text": excerpt + ("…" if len("\n".join(lines)) > 760 else ""),
+                        }
+            except Exception:
+                pass
+        # 2. Zotero paper abstract (fast single-key immutable read)
+        if sid == "zotero" and kind == "source" and uid.startswith("zotero:") and not uid.startswith("zotero:pdf/"):
+            item_key = uid.split(":", 1)[1]
+            try:
+                zsrc = self.k.sources.get("zotero")
+                zroot = Path(zsrc["path"]) if zsrc else Path(os.path.expanduser("~/Zotero"))
+                zdb_path = zroot / "zotero.sqlite"
+                if zdb_path.is_file():
+                    zconn = sqlite3.connect(
+                        f"file:{zdb_path}?mode=ro&immutable=1", uri=True, timeout=0.6
+                    )
+                    try:
+                        arow = zconn.execute(
+                            """SELECT v.value FROM items i
+                               JOIN itemData d ON i.itemID=d.itemID
+                               JOIN fields f ON d.fieldID=f.fieldID
+                               JOIN itemDataValues v ON d.valueID=v.valueID
+                               WHERE i.key=? AND f.fieldName='abstractNote' LIMIT 1""",
+                            (item_key,),
+                        ).fetchone()
+                        if arow and arow[0] and arow[0].strip():
+                            txt = re.sub(r"<[^>]+>", " ", arow[0])
+                            txt = re.sub(r"\s+", " ", txt).strip()
+                            return {
+                                "kind": "abstract",
+                                "label": "论文摘要（Zotero）",
+                                "text": txt[:1200] + ("…" if len(txt) > 1200 else ""),
+                            }
+                    finally:
+                        zconn.close()
+            except Exception:
+                pass
+        # 3. Warm / Hot / Verified cached PDF page Markdown preview
+        target_book = book_uid or uid
+        pc = None
+        if pdf_start:
+            pc = self.k.one(
+                "SELECT pdf_page, md_path, cache_status FROM page_cache WHERE book_uid=? AND pdf_page=? AND md_path IS NOT NULL",
+                target_book,
+                pdf_start,
+            )
+        if not pc:
+            pc = self.k.one(
+                """SELECT pdf_page, md_path, cache_status FROM page_cache
+                   WHERE book_uid=? AND md_path IS NOT NULL
+                   ORDER BY (cache_status='verified') DESC, (cache_status='mineru') DESC, hit_count DESC, pdf_page
+                   LIMIT 1""",
+                target_book,
+            )
+        if pc and pc[1]:
+            try:
+                mp = Path(pc[1])
+                if not mp.is_absolute():
+                    mp = (self.k.home / mp).resolve()
+                if mp.is_file():
+                    md_txt = mp.read_text(encoding="utf-8", errors="ignore").strip()
+                    if md_txt:
+                        st_label = {"draft": "温层草稿", "mineru": "热层精转", "verified": "已核验"}.get(
+                            pc[2], pc[2]
+                        )
+                        return {
+                            "kind": "page",
+                            "label": f"已读页转写预览 · PDF p.{pc[0]}（{st_label}）",
+                            "page": pc[0],
+                            "status": pc[2],
+                            "text": md_txt[:900] + ("…" if len(md_txt) > 900 else ""),
+                        }
+            except Exception:
+                pass
+        return None
 
     def listing(self, opt, mode):
         where, args = visibility({} if mode == "search" else opt)

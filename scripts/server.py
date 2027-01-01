@@ -34,7 +34,7 @@ def parse(opt):
             v = opt[field]
             if not isinstance(v, list) or len(v) > 250 or not all(isinstance(i, str) for i in v):
                 raise ValueError()
-    for field in ("domain", "domain_group", "project"):
+    for field in ("domain", "domain_group", "project", "discipline"):
         if field in opt and opt[field] is not None:
             if not isinstance(opt[field], str) or len(opt[field]) > 300:
                 raise ValueError()
