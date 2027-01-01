@@ -1455,6 +1455,88 @@ dialog h3 {
   background: #0d1829;
   border: 1px solid #233650;
 }
+.paperCardBox {
+  margin: 10px 0 12px;
+  padding: 12px 13px;
+  border-radius: 10px;
+  background: linear-gradient(180deg, #132238 0%, #0e192a 100%);
+  border: 1px solid #2e4a6b;
+  border-left: 3px solid var(--mint);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.paperCardHead {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  font-size: 12.5px;
+  color: #edf5ff;
+}
+.cardStatusBadge {
+  font-size: 10.5px;
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+.cardStatusBadge.draft {
+  background: #332914;
+  color: #ffe29e;
+  border: 1px solid #8c6d27;
+}
+.cardStatusBadge.verified {
+  background: #143635;
+  color: #9ff3e1;
+  border: 1px solid #2c7872;
+}
+.cardOpenLink {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--mint);
+  text-decoration: none;
+}
+.cardOpenLink:hover {
+  text-decoration: underline;
+}
+.cardSlot {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.cardSlotTitle {
+  font-size: 11px;
+  font-weight: 600;
+  color: #8fb4da;
+  letter-spacing: 0.3px;
+}
+.cardSlotBody {
+  font-size: 12px;
+  line-height: 1.5;
+  color: #d3e2f5;
+  white-space: pre-wrap;
+}
+.cardLinks {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.cardLinkItem {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: #c5d7ee;
+}
+.cardLinkRel {
+  display: inline-block;
+  margin-right: 5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  background: #182b44;
+  color: #9ee7da;
+}
+.cardLinkReason {
+  color: #98b0cf;
+}
 .previewBox summary {
   cursor: pointer;
   font-size: 12px;

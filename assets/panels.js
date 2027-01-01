@@ -478,6 +478,52 @@ async function detail(i) {
     para(n.pdfs ? 'Zotero · ' + n.pdfs + ' 个 PDF 附件' : '仅有 Zotero 书目 · 暂无 PDF');
   if (n.inc) para('图内被引 ' + n.inc + ' 次，其中本地实体引用 ' + n.local + ' 次');
   if (n.oaCount != null) para('OpenAlex 快照被引 ' + fmt(n.oaCount) + ' 次');
+  if (result.paper_card) {
+    const pc = result.paper_card;
+    const cardBox = el('section', 'paperCardBox');
+    const cHead = el('div', 'paperCardHead');
+    const badge = el(
+      'span',
+      'cardStatusBadge ' + (pc.card_status === 'verified' ? 'verified' : 'draft'),
+      pc.card_status === 'verified' ? '已核验浓缩卡' : 'AI 蒸馏浓缩卡',
+    );
+    cHead.append(el('strong', '', '论文浓缩卡（5 槽位）'), badge);
+    if (pc.obsidian_url) {
+      const openMd = link('在 Obsidian 编辑 ↗', pc.obsidian_url);
+      openMd.className = 'cardOpenLink';
+      cHead.append(openMd);
+    }
+    cardBox.append(cHead);
+    const slots = [
+      ['核心问题与假设', pc.problem],
+      ['有效机制', pc.mechanisms],
+      ['失效边界与局限', pc.limitations],
+      ['遗留未解问题', pc.open_problems],
+    ];
+    for (const [labelText, val] of slots) {
+      if (!val) continue;
+      const slot = el('div', 'cardSlot');
+      slot.append(el('div', 'cardSlotTitle', labelText), el('div', 'cardSlotBody', val));
+      cardBox.append(slot);
+    }
+    if (pc.links?.length) {
+      const lSlot = el('div', 'cardSlot');
+      lSlot.append(el('div', 'cardSlotTitle', '强类型关联'));
+      const lList = el('div', 'cardLinks');
+      for (const lk of pc.links) {
+        const item = el('div', 'cardLinkItem');
+        item.append(
+          el('span', 'cardLinkRel', lk.rel),
+          el('strong', '', lk.target),
+          lk.reason ? el('span', 'cardLinkReason', ' — ' + lk.reason) : '',
+        );
+        lList.append(item);
+      }
+      lSlot.append(lList);
+      cardBox.append(lSlot);
+    }
+    box.append(cardBox);
+  }
   if (result.preview && (result.preview.text || result.preview.headings?.length)) {
     const pv = result.preview;
     const det = el('details', 'previewBox');

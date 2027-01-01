@@ -71,6 +71,7 @@ def options():
     p.add_argument("--import-zip", help="导入从 mineru.net 下载的结果 ZIP（跳过上传）")
     p.add_argument("--dry-run", action="store_true")
     sub.add_parser("mineru-status")
+    sub.add_parser("paper-cards")
     for cmd in ("show", "citations"):
         p = sub.add_parser(cmd)
         p.add_argument("uid")
@@ -302,6 +303,10 @@ def run(k, a):
             stale=k.one("SELECT count(*) FROM page_cache WHERE cache_status='stale'")[0],
             orphan_claims=k.one("SELECT count(*) FROM claims WHERE warning IS NOT NULL")[0],
         )
+    if cmd == "paper-cards":
+        import paper_cards
+
+        return paper_cards.sync_paper_cards(k)
     if cmd == "mineru-status":
         import mineru
 

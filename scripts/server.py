@@ -320,8 +320,16 @@ class Handler(BaseHTTPRequestHandler):
                 k = Store(readonly=False)
                 try:
                     if route == "zotero-sync":
+                        import paper_cards
+
                         sync_res = zotero_domains.sync_zotero_domains_fast(k)
-                        if sync_res["changed"] > 0:
+                        cards_res = paper_cards.sync_paper_cards(k)
+                        if (
+                            sync_res["changed"] > 0
+                            or cards_res["added"] > 0
+                            or cards_res["updated"] > 0
+                            or cards_res["deleted"] > 0
+                        ):
                             k.check()
                             k.flush()
                         g = Graph(k, web=True)
@@ -332,7 +340,12 @@ class Handler(BaseHTTPRequestHandler):
                         )
                         result = dict(
                             synced=True,
-                            changes={"changed": sync_res["changed"], "checked": sync_res["checked"]},
+                            changes={
+                                "changed": sync_res["changed"],
+                                "checked": sync_res["checked"],
+                                "cards_total": cards_res["total"],
+                                "cards_updated": cards_res["added"] + cards_res["updated"],
+                            },
                             domains=d,
                             stats=g.stats(),
                         )

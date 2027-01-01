@@ -261,6 +261,13 @@ def run_maintain(
     # 3. Uncommitted orphan PNG scan
     orphans = scan_orphan_pngs(k, recent_limit=recent_orphans)
 
+    # 4. Sync Markdown Paper Cards (Papers/Cards/*.md) when not dry-run
+    cards_summary = None
+    if not dry_run:
+        import paper_cards
+
+        cards_summary = paper_cards.sync_paper_cards(k)
+
     return {
         "dry_run": dry_run,
         "no_promote": no_promote,
@@ -268,5 +275,6 @@ def run_maintain(
         "main_vault": main_section,
         "hot_promotion": promotion,
         "orphan_pngs": orphans,
+        "paper_cards": cards_summary,
         "seconds": round(time.monotonic() - started, 3),
     }

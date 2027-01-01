@@ -571,12 +571,21 @@ class Graph:
             )
         )
         preview = self._preview(uid) if (page == 0 and category == "all") else None
+        paper_card = None
+        if page == 0 and category == "all" and uid.startswith("zotero:"):
+            try:
+                import paper_cards
+
+                paper_card = paper_cards.get_paper_card(self.k, uid)
+            except Exception:
+                paper_card = None
         return dict(
             nodes=self.serialize(ids),
             edges=edges,
             editions=editions,
             counts=counts,
             preview=preview,
+            paper_card=paper_card,
         )
 
     def _preview(self, uid):
