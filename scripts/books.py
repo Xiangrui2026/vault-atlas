@@ -379,24 +379,39 @@ def save_page(k, uid, d):
     k.index(page, title, md, n["title"])
     k.edge(sec["uid"] if sec else uid, page, "contains", p, "PDF", "verified")
     item_ids = {}
+    seen_norm_titles = {}
+    dedup_linked = []
+
+    def _norm_concept(text: str) -> str:
+        return re.sub(r"[\s·•\-—–_:：,，.。()（）\[\]【】]+", "", (text or "").strip().lower())
+
     for item in d.get("items", []):
-        key = item.get("id") or item["title"]
-        if key in item_ids or not item["title"].strip():
-            raise ValueError("重复或空条目")
+        title_clean = re.sub(r"\s+", " ", (item.get("title") or "").strip())
+        if not title_clean:
+            raise ValueError("空条目")
+        key = item.get("id") or title_clean
+        nt = _norm_concept(title_clean)
+        # Same-page deduplication: reuse existing normalized concept on this page
+        if nt in seen_norm_titles:
+            item_ids[key] = seen_norm_titles[nt]
+            continue
+        if key in item_ids:
+            raise ValueError("重复条目标识")
         iid = page + "@" + digest(key)[:16]
         item_ids[key] = iid
+        seen_norm_titles[nt] = iid
         k.put(
             iid,
             "item",
-            item["title"],
+            title_clean,
             book_uid=uid,
             pdf_start=p,
             pdf_end=p,
             status=status,
             page_offset=n["page_offset"],
-            extra=dump({"kind": item.get("kind", "item")}),
+            extra=dump({"kind": item.get("kind", "item"), "section": sec["uid"] if sec else None}),
         )
-        k.index(iid, item["title"], item.get("text", ""), title)
+        k.index(iid, title_clean, item.get("text", ""), title)
         k.edge(
             page,
             iid,
@@ -405,6 +420,28 @@ def save_page(k, uid, d):
             item.get("kind", "item"),
             "verified" if status == "verified" else "draft",
         )
+        # Cross-page same-book concept deduplication link (prevents fragmented duplicates)
+        if nt and len(nt) >= 2:
+            existing_peers = k.db.execute(
+                """SELECT uid, title, pdf_start FROM nodes
+                   WHERE book_uid=? AND node_type='item' AND pdf_start!=?
+                     AND json_extract(extra,'$.page') IS NULL""",
+                (uid, p),
+            ).fetchall()
+            for peer in existing_peers:
+                if _norm_concept(peer["title"]) == nt:
+                    claim(
+                        k,
+                        page,
+                        iid,
+                        dst=peer["uid"],
+                        rel="equivalent",
+                        page=p,
+                        context=f"同书跨页概念归并（p.{p} ↔ p.{peer['pdf_start']}）",
+                        status="draft",
+                    )
+                    dedup_linked.append({"item": iid, "peer": peer["uid"], "title": title_clean})
+                    break
     for x in d.get("citations", []):
         claim(
             k,
@@ -418,9 +455,10 @@ def save_page(k, uid, d):
     for e in d.get("edges", []):
         src = item_ids[e["from"]] if e.get("from") else page
         if "concept" in e:
-            dest = "refs:concept/" + digest(e["concept"])[:20]
-            k.put(dest, "concept", e["concept"])
-            k.index(dest, e["concept"])
+            cname = re.sub(r"\s+", " ", str(e["concept"]).strip())
+            dest = "refs:concept/" + digest(_norm_concept(cname))[:20]
+            k.put(dest, "concept", cname)
+            k.index(dest, cname)
         else:
             dest = item_ids.get(e["to"], e["to"])
         k.node(dest)
@@ -436,9 +474,11 @@ def save_page(k, uid, d):
         )
     return dict(
         uid=page,
+        section=sec["uid"] if sec else None,
         status=status,
         hit_count=d["hits"],
         printed_page=printed(n, p),
+        dedup_linked=dedup_linked,
         promotion_due=status == "warm" and (d["pin"] or d["hits"] >= k.cfg["theta"]),
     )
 

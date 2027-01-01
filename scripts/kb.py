@@ -79,6 +79,13 @@ def options():
     p.add_argument("old_target")
     p.add_argument("new_target")
     p.add_argument("--apply", action="store_true", help="写入磁盘并同步 main 图谱（默认只读预演）")
+    p = sub.add_parser("locate")
+    p.add_argument("query", help="要定位的关键概念、定理、方程或方法")
+    p.add_argument("--book", help="限定单本 book_uid")
+    p.add_argument("--shelf", help="限定书架子目录或书名关键词（如 Math/微积分与数学分析）")
+    p.add_argument("--source", choices=["icloud", "lectures", "zotero"])
+    p.add_argument("-k", "--limit", type=int, default=8)
+    p.add_argument("--max-books", type=int, default=12)
     for cmd in ("show", "citations"):
         p = sub.add_parser(cmd)
         p.add_argument("uid")
@@ -326,6 +333,18 @@ def run(k, a):
             res["main_sync"] = sync(k, "main", False)
             archive(k)
         return res
+    if cmd == "locate":
+        import locate as pdf_locate
+
+        return pdf_locate.locate(
+            k,
+            a.query,
+            book_uid=a.book,
+            shelf=a.shelf,
+            source=a.source,
+            limit=a.limit,
+            max_books=a.max_books,
+        )
     if cmd == "mineru-status":
         import mineru
 
@@ -538,6 +557,7 @@ def main():
             "status",
             "mineru-status",
             "lint",
+            "locate",
             "show",
             "search",
             "search-titles",
