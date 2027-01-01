@@ -1416,6 +1416,124 @@ dialog h3 {
   color: #9ff0e1;
   border: 1px solid #2f6c6e;
 }
+#disciplines {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.discChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  color: #c5d7ee;
+  background: #132136;
+  border: 1px solid #263954;
+}
+.discChip .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--color, var(--mint));
+  flex: none;
+}
+.discChip:hover {
+  border-color: var(--color, var(--mint));
+  color: #fff;
+}
+.discChip.active {
+  background: color-mix(in srgb, var(--color, var(--mint)), #102033 78%);
+  border-color: var(--color, var(--mint));
+  color: #fff;
+}
+.previewBox {
+  margin: 10px 0 12px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: #0d1829;
+  border: 1px solid #233650;
+}
+.previewBox summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: #9fd8f5;
+  user-select: none;
+}
+.previewHeadings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+}
+.previewHeadingPill {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: #15253c;
+  border: 1px solid #273c59;
+  color: #c3d6ef;
+}
+.previewText {
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: #b7cae2;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 220px;
+  overflow: auto;
+}
+.catalogSearch {
+  min-width: 210px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  color: #e9f2ff;
+  background: #0d1726;
+  border: 1px solid #2a3e5a;
+}
+.catalogSearch:focus {
+  outline: none;
+  border-color: var(--mint);
+}
+.searchGroupHead {
+  padding: 6px 10px 3px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #84a0c4;
+  letter-spacing: 0.4px;
+  border-top: 1px solid #1a283d;
+}
+.searchGroupHead:first-child {
+  border-top: none;
+}
+.gapRowWrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.gapRowWrap > .row {
+  flex: 1;
+  min-width: 0;
+}
+.gapActionBtn {
+  flex: none;
+  padding: 5px 10px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.gapActionBtn.active {
+  background: #193a3c;
+  border-color: var(--mint);
+  color: #a6fff0;
+}
+.ideaCopyChip {
+  border-style: dashed;
+  color: #c7d9f2;
+}
 .boardHead {
   display: flex;
   align-items: center;

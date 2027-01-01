@@ -104,6 +104,22 @@ function renderDomainBoard() {
       );
       btn.title = '进入 ' + p.name + ' 项目图谱';
       chips.append(btn);
+      const ideaBtn = button('projectChip ideaCopyChip', '复制 Idea 指令', async () => {
+        const prompt =
+          '请使用 $good-question 为我的项目 `' +
+          p.name +
+          '` 生成一张 InsightPro 风格的 Idea Card（先运行 `python -X utf8 -B scripts/vault_brief.py --project ' +
+          p.name +
+          ' --mode idea-card` 抽取本地文献锚点）。';
+        try {
+          await navigator.clipboard.writeText(prompt);
+          notify('已复制 ' + p.name + ' 的 Idea Card 指令');
+        } catch {
+          notify('复制失败，请手动触发 $good-question', true);
+        }
+      });
+      ideaBtn.title = '复制针对 ' + p.name + ' 的 Idea Card 生成指令';
+      chips.append(ideaBtn);
     }
     strip.append(chips);
     box.append(strip);
@@ -183,6 +199,24 @@ function renderDomainBoard() {
         tab('list');
       }),
     );
+    if (!subdued) {
+      foot.append(
+        button('action', '复制 Idea 指令', async () => {
+          const prompt =
+            '请使用 $good-question 为我的研究领域「' +
+            g.name +
+            '」生成一张 InsightPro 风格的 Idea Card（先运行 `python -X utf8 -B scripts/vault_brief.py --domain-group "' +
+            g.name +
+            '" --mode idea-card` 抽取本地文献锚点）。';
+          try {
+            await navigator.clipboard.writeText(prompt);
+            notify('已复制「' + g.name + '」的 Idea Card 指令');
+          } catch {
+            notify('复制失败，请手动触发 $good-question', true);
+          }
+        }),
+      );
+    }
     card.append(foot);
     grid.append(card);
   }
@@ -444,6 +478,22 @@ async function detail(i) {
     para(n.pdfs ? 'Zotero · ' + n.pdfs + ' 个 PDF 附件' : '仅有 Zotero 书目 · 暂无 PDF');
   if (n.inc) para('图内被引 ' + n.inc + ' 次，其中本地实体引用 ' + n.local + ' 次');
   if (n.oaCount != null) para('OpenAlex 快照被引 ' + fmt(n.oaCount) + ' 次');
+  if (result.preview && (result.preview.text || result.preview.headings?.length)) {
+    const pv = result.preview;
+    const det = el('details', 'previewBox');
+    det.open = true;
+    const sum = el('summary', '', pv.label || '内容预览');
+    det.append(sum);
+    if (pv.headings?.length) {
+      const hWrap = el('div', 'previewHeadings');
+      for (const h of pv.headings) hWrap.append(el('span', 'previewHeadingPill', h));
+      det.append(hWrap);
+    }
+    if (pv.text) {
+      det.append(el('div', 'previewText', pv.text));
+    }
+    box.append(det);
+  }
   const actions = el('div', 'actions');
   actions.append(button('action primary', '展开邻域', () => focusNode(i)));
   for (const edge of result.editions) {
@@ -626,7 +676,8 @@ function paged(box, result, subtitle, batchOpts = null) {
   }
   box.scrollTop = 0;
 }
-async function catalog() {
+async function catalog(keepFocus = false) {
+  if (keepFocus) catalog.refocusSearch = true;
   const result = await api(
     'list',
     { ...filters(), filter: state.filter, q: state.catalogQuery, page: state.page },
@@ -647,7 +698,20 @@ async function catalog() {
 
   const top = el('div', 'catalogHead'),
     controls = el('div', 'catalogControls'),
+    searchInput = el('input', 'catalogSearch'),
     filter = el('select');
+  searchInput.type = 'search';
+  searchInput.placeholder = '筛选当前列表（标题 / DOI / 标签）…';
+  searchInput.value = state.catalogQuery || '';
+  searchInput.setAttribute('aria-label', '筛选资料索引');
+  searchInput.oninput = () => {
+    clearTimeout(catalog.searchTimer);
+    catalog.searchTimer = setTimeout(() => {
+      state.catalogQuery = searchInput.value.trim();
+      state.page = 0;
+      catalog(true);
+    }, 220);
+  };
   filter.setAttribute('aria-label', '资料类型');
   for (const [key, title] of Object.entries({
     all: '全部资料',
@@ -685,7 +749,7 @@ async function catalog() {
     );
     controls.append(batchToggle);
   }
-  controls.append(filter);
+  controls.append(searchInput, filter);
   top.append(el('h2', '', '资料索引'), controls);
   box.append(top);
 
@@ -835,25 +899,31 @@ async function catalog() {
   }
 
   paged(box, result, null, { active: state.batchMode && canBatch, onSelectionChange: updateBatchState });
+  if (catalog.refocusSearch) {
+    catalog.refocusSearch = false;
+    searchInput.focus();
+    const len = searchInput.value.length;
+    searchInput.setSelectionRange(len, len);
+  }
 }
 async function analysis() {
   const result = await api('gaps', { ...filters(), gap: state.gap, page: state.page }, 'view');
   if (!result || state.tab !== 'gap') return;
   merge('list', result.nodes);
   const box = $('analysis');
-  box.replaceChildren(el('h2', '', '盲区分析'));
+  box.replaceChildren(el('h2', '', '盲区分析 · 行动清单'));
   const types = {
-    reading_gap: '引文缺口',
-    knowledge_gap: '学习盲区',
-    review: '待精校',
-    match: '待匹配',
+    reading_gap: '高频被引待补',
+    knowledge_gap: '常看未写笔记',
+    review: '待复核热层页',
+    match: '待确认同名匹配',
   };
   const desc = {
     reading_gap:
-      '虚引用的图内入度至少为 2。图内计数包括已导入的引文快照，按来自本地实体的引用数优先排序。',
-    knowledge_gap: '累计阅读至少 ' + data.theta + ' 次，且一跳内没有主库笔记相连的书库节点。',
-    review: '达到阅读阈值或手动置顶，仍需回看原页并校对公式的草稿。',
-    match: '存在不确定的本地候选。打开详情查看，人工确认后再归并。',
+      '本地多篇论文共同引用、但尚未入库 Zotero 的文献（按本地引用次数排序）。可直接点「+ 待入库」加入下载清单。',
+    knowledge_gap: '已翻阅至少 ' + data.theta + ' 次，但还没有整理成主库笔记的教材或讲义节点。',
+    review: '已达到阅读阈值或置顶、需要对照原页复核公式与条件的草稿页。',
+    match: '存在同名或疑似重复的本地候选条目，点开详情确认后再合并。',
   };
   const total = el('div', 'total');
   box.append(total);
@@ -867,17 +937,84 @@ async function analysis() {
     total.append(b);
   }
   box.append(el('p', '', desc[state.gap]));
-  paged(box, result, (i) => {
-    const n = N[i];
-    return n.a === 'stub'
-      ? '图内被引 ' +
-          (n.inc || 0) +
-          ' · 本地来源 ' +
-          (n.local || 0) +
-          ' · ' +
-          (n.doi || n.oa || n.year || '')
-      : src(i) + ' · 阅读 ' + n.h + ' 次';
-  });
+  if (state.gap === 'reading_gap') {
+    const list = result.ids;
+    const size = 60;
+    state.page = clamp(state.page, 0, Math.max(0, Math.ceil(result.total / size) - 1));
+    const pager = el('div', 'pager');
+    const change = (step) => {
+      state.page += step;
+      refresh();
+    };
+    const prev = button('', '上一页', () => change(-1)),
+      next = button('', '下一页', () => change(1));
+    prev.disabled = !state.page;
+    next.disabled = (state.page + 1) * size >= result.total;
+    pager.append(
+      prev,
+      el(
+        'small',
+        '',
+        fmt(result.total) +
+          ' 项  ·  ' +
+          (state.page + 1) +
+          ' / ' +
+          Math.max(1, Math.ceil(result.total / size)),
+      ),
+      next,
+    );
+    box.append(pager);
+    for (const i of list) {
+      const n = N[i];
+      const sub =
+        '图内被引 ' +
+        (n.inc || 0) +
+        ' · 本地来源 ' +
+        (n.local || 0) +
+        ' · ' +
+        (n.doi || n.oa || n.year || '');
+      const wrap = el('div', 'gapRowWrap');
+      wrap.append(row(i, sub));
+      if (n.oa) {
+        const inLib = library.has(n.oa);
+        const addBtn = button(
+          'action gapActionBtn' + (inLib ? ' active' : ''),
+          inLib ? '✓ 已在待入库' : '+ 待入库',
+          async () => {
+            addBtn.disabled = true;
+            try {
+              const cur = library.has(n.oa);
+              await queueChange(cur ? 'remove' : 'add', { openalex: n.oa });
+              const nowIn = library.has(n.oa);
+              addBtn.classList.toggle('active', nowIn);
+              addBtn.textContent = nowIn ? '✓ 已在待入库' : '+ 待入库';
+              notify(nowIn ? '已加入待入库清单' : '已从待入库移除');
+            } catch (e) {
+              notify(e.message || '操作失败', true);
+            } finally {
+              addBtn.disabled = false;
+            }
+          },
+        );
+        wrap.append(addBtn);
+      }
+      box.append(wrap);
+    }
+    if (!result.total) box.append(el('p', '', '当前筛选下没有高频被引缺口。'));
+    box.scrollTop = 0;
+  } else {
+    paged(box, result, (i) => {
+      const n = N[i];
+      return n.a === 'stub'
+        ? '图内被引 ' +
+            (n.inc || 0) +
+            ' · 本地来源 ' +
+            (n.local || 0) +
+            ' · ' +
+            (n.doi || n.oa || n.year || '')
+        : src(i) + ' · 阅读 ' + n.h + ' 次';
+    });
+  }
 }
 let selectedRow = 0,
   found = [],
@@ -901,12 +1038,33 @@ async function lookup() {
   selectedRow = 0;
   box.hidden = false;
   box.replaceChildren();
-  found = queryResult.ids;
-  found.forEach((i, j) => {
-    const b = row(i, null, () => choose(i));
-    if (!j) b.classList.add('focus');
-    box.append(b);
-  });
+  // Group search results so core assets (Notes, Zotero papers, whole Books) always appear above subsections
+  const buckets = [
+    { key: 'note', title: '我的笔记', items: [] },
+    { key: 'paper', title: 'Zotero 科研论文', items: [] },
+    { key: 'book', title: '教材与讲义整书', items: [] },
+    { key: 'other', title: '章节、条目与其他', items: [] },
+  ];
+  for (const i of queryResult.ids) {
+    const n = N[i];
+    if (!n) continue;
+    if (n.k === 'note') buckets[0].items.push(i);
+    else if (n.s === 'zotero' && n.k === 'source' && n.b === undefined) buckets[1].items.push(i);
+    else if (n.k === 'source' && n.a !== 'stub') buckets[2].items.push(i);
+    else buckets[3].items.push(i);
+  }
+  found = [];
+  let idx = 0;
+  for (const bk of buckets) {
+    if (!bk.items.length) continue;
+    box.append(el('div', 'searchGroupHead', bk.title + ' · ' + bk.items.length));
+    for (const i of bk.items) {
+      found.push(i);
+      const b = row(i, null, () => choose(i));
+      if (!idx++) b.classList.add('focus');
+      box.append(b);
+    }
+  }
   if (queryResult.total)
     box.prepend(
       button('action', '查看全部 ' + fmt(queryResult.total) + ' 项 →', () => {

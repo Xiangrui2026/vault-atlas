@@ -82,6 +82,14 @@ data.focus = data.options.focus || [];
 const count = Object.fromEntries(Object.entries(S).map(([k, v]) => [k, v.count]));
 let adj = Object.create(null);
 const uid = (i) => i;
+const STUDY_DISCIPLINES = [
+  { key: 'chemistry', label: '化学', color: '#55dfcc' },
+  { key: 'math', label: '数学', color: '#65a9ff' },
+  { key: 'physics', label: '物理', color: '#ff92ad' },
+  { key: 'cs_ai', label: 'AI & CS', color: '#af98ff' },
+  { key: 'other', label: '通识与思考', color: '#e7c579' },
+];
+const DISCIPLINE_LABEL = Object.fromEntries(STUDY_DISCIPLINES.map((d) => [d.key, d.label]));
 const filters = () => {
   const f = {
     sources: [...state.sources],
@@ -92,6 +100,7 @@ const filters = () => {
   if (state.domain) f.domain = state.domain;
   else if (state.domainGroup) f.domain_group = state.domainGroup;
   if (state.project) f.project = state.project;
+  if (state.discipline) f.discipline = state.discipline;
   return f;
 };
 const fmt = (n) => Number(n).toLocaleString('en-US');
@@ -215,6 +224,7 @@ const state = {
   domainGroup: null,
   domain: null,
   project: null,
+  discipline: null,
   colorByDomain: (D.groups || []).length > 0,
   batchMode: false,
   selectedUids: new Set(),
@@ -384,26 +394,24 @@ async function renderStudyBoard() {
   }
   const ov = studyOverviewCache;
   host.replaceChildren();
-  const wrap = el('div', 'boardWrap');
   const head = el('div', 'boardHead');
-  const left = el('div', 'boardTitle');
-  left.append(
-    el('h1', '', '学科与书架总览'),
-    el(
-      'p',
-      'boardSub',
-      '按真实学科与书架文件夹浏览基础学习笔记与教材讲义 · 主库笔记 ' +
-        fmt(ov.total_notes) +
-        ' 篇 · 教材与讲义 ' +
-        fmt(ov.total_books) +
-        ' 份 · 已精读 ' +
-        fmt(ov.total_read_pages) +
-        ' 页',
-    ),
+  const titleWrap = el('div', 'boardTitleWrap');
+  titleWrap.append(el('h2', '', '学科与书架总览'));
+  const statusPill = el('span', 'syncStatus');
+  statusPill.append(
+    el('i', 'statusDot'),
+    '主库笔记 ' +
+      fmt(ov.total_notes) +
+      ' 篇 · 教材与讲义 ' +
+      fmt(ov.total_books) +
+      ' 份 · 已精读 ' +
+      fmt(ov.total_read_pages) +
+      ' 页',
   );
+  titleWrap.append(statusPill);
   const actions = el('div', 'boardActions');
   actions.append(
-    button('action primary', '← 返回核心脉络图谱', () => {
+    button('action primary', '← 返回学习星图', () => {
       state.view = 'trunk';
       tab('map');
     }),
@@ -412,33 +420,36 @@ async function renderStudyBoard() {
       renderStudyBoard();
     }),
   );
-  head.append(left, actions);
-  wrap.append(head);
+  head.append(titleWrap, actions);
+  host.append(head);
 
   const grid = el('div', 'domainGrid');
   for (const d of ov.disciplines || []) {
-    const card = el('article', 'domainCard' + (d.key === 'other' ? ' muted' : ''));
+    const card = el('article', 'domainCard' + (d.key === 'other' ? ' subdued' : ''));
+    card.style.setProperty('--accent', d.color);
     card.style.setProperty('--color', d.color);
-    const ch = el('div', 'domainCardHead');
-    ch.append(el('i', 'cardBar'), el('h3', '', d.label));
-    const stats = el('div', 'domainCardStats');
-    stats.append(
-      el('span', 'statPill', fmt(d.notes_count) + ' 篇笔记'),
-      el('span', 'statPill', fmt(d.books_count) + ' 本书/讲义'),
+
+    const cHead = el('div', 'cardHead');
+    const cTitle = el('div', 'cardTitle');
+    cTitle.append(el('i', 'dot'), el('h3', '', d.label));
+    const cStats = el('div', 'cardStats');
+    cStats.append(
+      el('span', 'statCount', fmt(d.notes_count) + ' 笔记 · ' + fmt(d.books_count) + ' 书'),
     );
-    if (d.read_pages > 0)
-      stats.append(
+    if (d.read_pages > 0) {
+      cStats.append(
         el(
           'span',
-          'statPill linked',
-          '已读 ' + fmt(d.read_pages) + ' 页' + (d.hot_pages ? '（热 ' + d.hot_pages + '）' : ''),
+          'statNotes',
+          '已读 ' + fmt(d.read_pages) + ' 页' + (d.hot_pages ? ' · 热 ' + d.hot_pages : ''),
         ),
       );
-    ch.append(stats);
-    card.append(ch);
+    }
+    cHead.append(cTitle, cStats);
+    card.append(cHead);
 
     if (d.shelves && d.shelves.length) {
-      const shWrap = el('div', 'cardSubs');
+      const shWrap = el('div', 'subPills');
       for (const sh of d.shelves.slice(0, 10)) {
         const sb = button('subPill' + (sh.read_pages ? ' hasRead' : ''), '', () => {
           openStudyDrawerList(
@@ -448,7 +459,11 @@ async function renderStudyBoard() {
             d.color,
           );
         });
-        sb.title = sh.source_tag + ' · ' + sh.label + (sh.read_pages ? '（已读 ' + sh.read_pages + ' 页）' : '');
+        sb.title =
+          sh.source_tag +
+          ' · ' +
+          sh.label +
+          (sh.read_pages ? '（已读 ' + sh.read_pages + ' 页）' : '');
         sb.append(
           el('span', '', sh.source_tag + ' · ' + sh.label),
           el('small', '', fmt(sh.count)),
@@ -459,9 +474,10 @@ async function renderStudyBoard() {
     }
 
     if (d.recent_notes && d.recent_notes.length) {
-      const rList = el('div', 'cardRecent');
+      const rList = el('div', 'recentList');
+      rList.append(el('div', 'recentLabel', '近期学习笔记'));
       for (const rn of d.recent_notes.slice(0, 3)) {
-        const rb = button('recentLink', rn.title, () => {
+        const rb = button('recentItem', '', () => {
           state.mode = 'study';
           state.sources.add('main');
           state.view = 'ego';
@@ -470,15 +486,28 @@ async function renderStudyBoard() {
           setTimeout(() => detail(rn.uid), 120);
         });
         rb.title = '打开笔记关联图谱：' + rn.title;
+        rb.append(el('span', 'recentTitle', rn.title));
         rList.append(rb);
       }
       card.append(rList);
     }
 
-    const foot = el('div', 'domainCardFoot');
+    const foot = el('div', 'cardActions');
+    foot.append(
+      button('action primary', '进入本学科星图', () => {
+        state.mode = 'study';
+        state.discipline = d.key;
+        state.domainGroup = null;
+        state.domain = null;
+        state.project = null;
+        state.sources = getStudySources();
+        state.view = 'trunk';
+        tab('map');
+      }),
+    );
     if (d.notes_count > 0) {
       foot.append(
-        button('action primary', '查看全部笔记 (' + fmt(d.notes_count) + ')', () => {
+        button('action', '全部笔记 (' + fmt(d.notes_count) + ')', () => {
           openStudyDrawerList(
             d.label + ' · 主库笔记',
             '共 ' + fmt(d.notes_count) + ' 篇（点击任意笔记进入关联展开图谱）',
@@ -490,7 +519,7 @@ async function renderStudyBoard() {
     }
     if (d.books_count > 0) {
       foot.append(
-        button('action', '浏览全部书单 (' + fmt(d.books_count) + ')', () => {
+        button('action', '全部书单 (' + fmt(d.books_count) + ')', () => {
           const allBooks = d.shelves.flatMap((sh) => sh.items);
           openStudyDrawerList(
             d.label + ' · 教材与讲义',
@@ -504,8 +533,7 @@ async function renderStudyBoard() {
     card.append(foot);
     grid.append(card);
   }
-  wrap.append(grid);
-  host.append(wrap);
+  host.append(grid);
 }
 function switchToStudy() {
   state.mode = 'study';
@@ -518,6 +546,7 @@ function switchToStudy() {
 function switchToResearchBoard() {
   if (state.mode === 'study' && state.tab === 'map') studySourcesBackup = new Set(state.sources);
   state.mode = 'research';
+  state.discipline = null;
   tab('board');
 }
 function enterResearchGraph({
@@ -744,16 +773,47 @@ function layers() {
   }
   chips('relations', state.rels, rels);
   chips('states', state.temps, temperatures);
+  renderDisciplines();
   renderDomains();
+}
+function renderDisciplines() {
+  const sec = $('disciplineSection');
+  const isStudy = (state.tab === 'map' || state.tab === 'studyBoard') && state.mode === 'study';
+  sec.hidden = !isStudy;
+  if (sec.hidden) return;
+  const box = $('disciplines');
+  box.replaceChildren();
+  for (const d of STUDY_DISCIPLINES) {
+    const on = state.discipline === d.key;
+    const b = button('discChip' + (on ? ' active' : ''), '', () => {
+      state.discipline = on ? null : d.key;
+      state.page = 0;
+      if (state.tab === 'studyBoard') {
+        state.view = 'trunk';
+        tab('map');
+      } else {
+        refresh();
+      }
+    });
+    b.style.setProperty('--color', d.color);
+    b.append(el('i', 'dot'), el('span', '', d.label));
+    box.append(b);
+  }
 }
 function renderDomains() {
   const sec = $('domainSection');
-  const isStudy = state.tab === 'map' && state.mode === 'study';
+  const isStudy = (state.tab === 'map' || state.tab === 'studyBoard') && state.mode === 'study';
   const hasGroups = (D.groups || []).length > 0;
   const hasProjects = (D.projects || []).length > 0;
   sec.hidden = isStudy || (!hasGroups && !hasProjects);
   const chip = $('domainChip');
-  const activeLabel = [state.domain || state.domainGroup, state.project].filter(Boolean).join(' · ');
+  const activeLabel = [
+    state.discipline ? '学科：' + (DISCIPLINE_LABEL[state.discipline] || state.discipline) : '',
+    state.domain || state.domainGroup,
+    state.project,
+  ]
+    .filter(Boolean)
+    .join(' · ');
   chip.hidden = !activeLabel || state.tab !== 'map';
   if (activeLabel) chip.textContent = activeLabel + ' ×';
   if (sec.hidden) return;
@@ -879,10 +939,16 @@ async function applyOverridesAction(btn) {
 }
 $('syncZotero').onclick = () => syncZoteroAction($('syncZotero'));
 $('applyOverrides').onclick = () => applyOverridesAction($('applyOverrides'));
+$('allDisciplines').onclick = () => {
+  state.discipline = null;
+  state.page = 0;
+  refresh();
+};
 $('allDomains').onclick = $('domainChip').onclick = () => {
   state.domainGroup = null;
   state.domain = null;
   state.project = null;
+  state.discipline = null;
   state.page = 0;
   refresh();
 };
@@ -915,6 +981,7 @@ $('clear').onclick = () => {
   state.domainGroup = null;
   state.domain = null;
   state.project = null;
+  state.discipline = null;
   navigate('trunk');
 };
 $('numN').textContent = fmt(data.stats.nodes);
