@@ -198,8 +198,8 @@ def sync_paper_cards(k) -> dict:
     vroot = _vault_root(k)
     cards_dir = vroot / CARDS_DIR_REL
     existing = {
-        r["uid"]: r["content_hash"]
-        for r in k.db.execute("SELECT uid, content_hash FROM paper_cards")
+        r["uid"]: (r["content_hash"], r["path"])
+        for r in k.db.execute("SELECT uid, content_hash, path FROM paper_cards")
     }
     seen_uids: set[str] = set()
     added = 0
@@ -218,7 +218,7 @@ def sync_paper_cards(k) -> dict:
                 verified += 1
             else:
                 ai_distilled += 1
-            if existing.get(uid) == card["content_hash"]:
+            if existing.get(uid) == (card["content_hash"], card["path"]):
                 continue
             if uid in existing:
                 updated += 1
