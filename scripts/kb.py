@@ -48,6 +48,12 @@ def options():
     p.add_argument("--rebuild", action="store_true")
     sub.add_parser("status")
     sub.add_parser("verify")
+    p = sub.add_parser("maintain")
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--no-promote", action="store_true")
+    p.add_argument("--limit", type=int, default=0)
+    p.add_argument("--recent-orphans", type=int, default=20)
+    p.add_argument("--embed-titles", action="store_true")
     sub.add_parser("open")
     sub.add_parser("serve")
     sub.add_parser("stop")
@@ -118,6 +124,11 @@ def options():
     p.add_argument("--fetch", action="store_true", help="按公开 OpenAlex ID 补齐一跳参考文献元数据")
     p.add_argument("--apply", action="store_true", help="将已有参考文献快照中的关系加入图谱")
     p.add_argument("--limit", type=int, default=25000)
+    p = sub.add_parser("zotero-domains")
+    p.add_argument("--apply", action="store_true", help="执行 Zotero Domain 分类迁移（默认只读计划模式）")
+    p.add_argument("--reorganize-all", action="store_true", help="重整全部条目（默认仅处理增量未分类条目）")
+    p.add_argument("--overrides", help="可选 JSON 人工覆写文件路径")
+    p.add_argument("--sync-atlas", action="store_true", help="与 --apply 联用，迁移后自动同步 Zotero 到 Vault Atlas 图谱")
     for name in ["ego", "export"]:
         p = sub.add_parser(name, aliases=["export_graph"] if name == "export" else [])
         p.add_argument("--focus", nargs="+", default=[])
@@ -233,6 +244,19 @@ def run(k, a):
         from health import audit
 
         return audit(k)
+    if cmd == "maintain":
+        import maintain
+
+        return maintain.run_maintain(
+            k,
+            dry_run=a.dry_run,
+            no_promote=a.no_promote,
+            limit=a.limit,
+            recent_orphans=a.recent_orphans,
+            embed_titles=a.embed_titles,
+            restore_fn=restore,
+            archive_fn=archive,
+        )
     if cmd in ("inventory", "sync"):
         restore(k)
         r = sync(k, a.source, a.rehash)
@@ -413,6 +437,33 @@ def run(k, a):
         from bibliography import expand
 
         return expand(k, a.fetch, a.apply, a.limit)
+    if cmd == "zotero-domains":
+        import zotero_domains
+
+        result = zotero_domains.run_zotero_domains(
+            k,
+            apply=a.apply,
+            reorganize_all=a.reorganize_all,
+            overrides=a.overrides,
+        )
+        if a.apply and a.sync_atlas:
+            restore(k)
+            sync_res = sync(k, "zotero", False)
+            if k.cfg.get("e5"):
+                sync_res["embed"] = embed(k)
+            archive(k)
+            sync_res["graph"] = Graph(k).export(radius=k.cfg["radius"], limit=k.cfg["limit"])
+            try:
+                import title_search
+
+                sync_res["title_embed"] = title_search.embed_titles(k)
+            except Exception as exc:
+                sync_res["title_embed_error"] = str(exc)
+            if isinstance(result, dict):
+                result = dict(result, atlas_sync=sync_res)
+            else:
+                result = {"result": result, "atlas_sync": sync_res}
+        return result
     if cmd in ("export", "ego"):
         g = Graph(k)
         opts = dict(
@@ -468,8 +519,10 @@ def main():
             "citations",
             "ego",
             "verify",
-        ) or (a.cmd in ("oa-sync", "oa-bibliography", "toc-pack") and not a.apply) or (
-            a.cmd == "mineru" and a.dry_run
+        ) or (
+            a.cmd in ("oa-sync", "oa-bibliography", "toc-pack", "zotero-domains") and not a.apply
+        ) or (
+            a.cmd in ("mineru", "maintain") and a.dry_run
         )
         k = Store(readonly=readonly)
         try:

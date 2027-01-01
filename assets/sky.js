@@ -397,7 +397,15 @@ canvas.onpointermove = (e) => {
     const h = $('hint');
     h.textContent = p.tile
       ? p.caption
-      : N[i].t + '  ·  ' + src(i) + '  /  ' + label(i) + '  ·  ' + N[i].degree + ' 条关系';
+      : N[i].t +
+        '  ·  ' +
+        src(i) +
+        '  /  ' +
+        label(i) +
+        (N[i].domain ? '  ·  ' + N[i].domain : '') +
+        '  ·  ' +
+        N[i].degree +
+        ' 条关系';
     h.style.left = Math.max(4, Math.min(x + 16, W - h.offsetWidth - 8)) + 'px';
     h.style.top = Math.max(4, Math.min(y + 18, H - h.offsetHeight - 8)) + 'px';
   }

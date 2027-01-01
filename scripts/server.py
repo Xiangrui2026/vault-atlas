@@ -33,6 +33,10 @@ def parse(opt):
             v = opt[field]
             if not isinstance(v, list) or len(v) > 250 or not all(isinstance(i, str) for i in v):
                 raise ValueError()
+    for field in ("domain", "domain_group", "project"):
+        if field in opt and opt[field] is not None:
+            if not isinstance(opt[field], str) or len(opt[field]) > 300:
+                raise ValueError()
     page = opt.setdefault("page", 0)
     if type(page) != int or not 0 <= page <= 1000000:
         raise ValueError()
@@ -49,6 +53,7 @@ def query(k, route, opt):
         return dict(
             sources=g.sources(),
             stats=g.stats(),
+            domains=g.domains(),
             options=opts,
             theta=k.cfg["theta"],
             time=datetime.fromtimestamp((k.home / "kb.sqlite").stat().st_mtime).strftime(
@@ -60,6 +65,8 @@ def query(k, route, opt):
             ],
             warnings=coverage(k, list(k.sources)),
         )
+    if route == "domains":
+        return g.domains(opt)
     if route == "graph":
         opt["limit"] = min(500, int(opt.get("limit", 250)))
         graph = g.project(opt)
@@ -80,6 +87,9 @@ def query(k, route, opt):
             "page",
             "pdfs",
             "b",
+            "domain_group",
+            "domain",
+            "projects",
         )
         graph["nodes"] = [{key: r[key] for key in keys if key in r} for r in graph["nodes"]]
         index = {u: i for i, u in enumerate(graph["ids"])}

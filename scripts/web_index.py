@@ -17,7 +17,7 @@ def watch(k):
             db.execute(f"""CREATE TEMP TRIGGER web_{table}_{op} AFTER {op} ON {table}
                          WHEN NOT EXISTS (SELECT 1 FROM web_dirty)
                          BEGIN INSERT INTO web_dirty VALUES(1); END""")
-    k.web_signature = dump([1, sorted(k.sources), k.cfg["theta"], k.cfg["beta"]])
+    k.web_signature = dump([2, sorted(k.sources), k.cfg["theta"], k.cfg["beta"]])
     if not k.one("SELECT 1 FROM settings WHERE key='web_index' AND value=?", k.web_signature):
         db.execute("INSERT INTO web_dirty VALUES(1)")
 
@@ -65,7 +65,8 @@ def refresh(k):
         OR (pg AND status='verified'),
       fold(title||' '||coalesce(doi,'')||' '||coalesce(arxiv_id,'')||' '||coalesce(isbn,'')||' '||
         coalesce(first_author,'')||' '||coalesce(json_extract(extra,'$.authors'),'')||' '||
-        tags_json||' '||coalesce(aliases,''))
+        coalesce(json_extract(extra,'$.domain_group'),'')||' '||coalesce(json_extract(extra,'$.domain'),'')||' '||
+        coalesce(json_extract(extra,'$.projects'),'')||' '||tags_json||' '||coalesce(aliases,''))
     FROM info""",
         (*k.cfg["beta"], *[k.cfg["theta"]] * 3),
     )

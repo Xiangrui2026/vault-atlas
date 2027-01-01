@@ -79,6 +79,44 @@ def records(k, s):
         tags = defaultdict(list)
         for i, t in db.execute("SELECT itemID,name FROM itemTags JOIN tags USING(tagID) ORDER BY name"):
             tags[i].append(t)
+        has_del_col = bool(
+            db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='deletedCollections'"
+            ).fetchone()
+        )
+        col_sql = (
+            "SELECT collectionID,collectionName,parentCollectionID FROM collections WHERE libraryID=?"
+            + (
+                " AND collectionID NOT IN (SELECT collectionID FROM deletedCollections)"
+                if has_del_col
+                else ""
+            )
+        )
+        col_rows = {
+            cid: (cname, parent_id) for cid, cname, parent_id in db.execute(col_sql, (lid,))
+        }
+
+        def col_path(cid):
+            parts = []
+            seen = set()
+            cur = cid
+            while cur is not None and cur in col_rows and cur not in seen:
+                seen.add(cur)
+                cname, parent_id = col_rows[cur]
+                if cname and cname.strip():
+                    parts.append(cname.strip())
+                cur = parent_id
+            parts.reverse()
+            return parts
+
+        item_cols = defaultdict(list)
+        for item_id, cid in db.execute(
+            "SELECT itemID,collectionID FROM collectionItems ORDER BY itemID,orderIndex,collectionID"
+        ):
+            if item_id in items and cid in col_rows:
+                parts = col_path(cid)
+                if parts:
+                    item_cols[item_id].append(parts)
         notes = defaultdict(list)
         for i, parent, note in db.execute(
             "SELECT itemID,parentItemID,note FROM itemNotes ORDER BY itemID"
@@ -107,6 +145,24 @@ def records(k, s):
                     first_author=next(iter(authors[i]), None),
                 )
             )
+            path_map = {}
+            for parts in item_cols[i]:
+                full = " / ".join(parts)
+                if full not in path_map:
+                    path_map[full] = parts
+            domains = sorted(path_map)
+            primary_parts = path_map[domains[0]] if domains else []
+            domain_group = primary_parts[0] if primary_parts else ""
+            domain = domains[0] if domains else ""
+            projects = []
+            for t in tags[i]:
+                st = t.strip()
+                if st.startswith("#"):
+                    st = st[1:]
+                if st.lower().startswith("proj/") and len(st) > 5:
+                    pt = "proj/" + st[5:]
+                    if pt not in projects:
+                        projects.append(pt)
             papers[i] = dict(
                 key=key,
                 kind=kind,
@@ -117,6 +173,10 @@ def records(k, s):
                 abstract=m.get("abstractNote", ""),
                 notes=notes[i],
                 pdfs=[],
+                domain_group=domain_group,
+                domain=domain,
+                domains=domains,
+                projects=projects,
             )
         for i, par, path in db.execute("""SELECT itemID,parentItemID,path FROM itemAttachments
                                       WHERE contentType='application/pdf' ORDER BY itemID"""):
@@ -137,18 +197,52 @@ def paper(k, s, x):
     uid = s["id"] + ":" + x["key"]
     ref = x["ref"]
     h = digest(x)
-    extra = {a: x[a] for a in ("kind", "key", "journal", "pdfs", "authors")}
+    extra = {
+        a: x[a]
+        for a in (
+            "kind",
+            "key",
+            "journal",
+            "pdfs",
+            "authors",
+            "domain_group",
+            "domain",
+            "domains",
+            "projects",
+        )
+    }
     extra["zotero"] = True
     if k.one("SELECT 1 FROM nodes WHERE uid=? AND content_hash=?", uid, h):
         return uid, h
+    merged_tags = list(
+        dict.fromkeys(
+            t
+            for t in [
+                *x["tags"],
+                x.get("domain_group", ""),
+                x.get("domain", ""),
+                *x.get("domains", []),
+                *x.get("projects", []),
+            ]
+            if t
+        )
+    )
     ids = identity(ref)
     k.put(
-        uid, "source", ref["title"], tags_json=dump(x["tags"]), content_hash=h, extra=dump(extra), **ids
+        uid,
+        "source",
+        ref["title"],
+        tags_json=dump(merged_tags),
+        content_hash=h,
+        extra=dump(extra),
+        **ids,
     )
     k.index(
         uid,
         ref["title"],
         "\n".join([x["abstract"], *x["notes"]]),
-        " ".join([*x["authors"], *x["tags"], x["journal"], *(str(v) for v in ref.values() if v)]),
+        " ".join(
+            [*x["authors"], *merged_tags, x["journal"], *(str(v) for v in ref.values() if v)]
+        ),
     )
     return uid, h

@@ -51,16 +51,23 @@ async function api(route, body = {}, slot = route) {
 const data = await api('init');
 if (!data) throw new Error('无法连接知识库');
 const S = data.sources;
+const D = data.domains || { total: 0, groups: [], projects: [] };
 data.focus = data.options.focus || [];
 const count = Object.fromEntries(Object.entries(S).map(([k, v]) => [k, v.count]));
 let adj = Object.create(null);
 const uid = (i) => i;
-const filters = () => ({
-  sources: [...state.sources],
-  temps: [...state.temps],
-  rels: [...state.rels],
-  stubs: state.stubs,
-});
+const filters = () => {
+  const f = {
+    sources: [...state.sources],
+    temps: [...state.temps],
+    rels: [...state.rels],
+    stubs: state.stubs,
+  };
+  if (state.domain) f.domain = state.domain;
+  else if (state.domainGroup) f.domain_group = state.domainGroup;
+  if (state.project) f.project = state.project;
+  return f;
+};
 const fmt = (n) => Number(n).toLocaleString('en-US');
 const colors = {
   main: '#55dfcc',
@@ -87,9 +94,37 @@ const strokes = {
   equivalent: '#6adb98',
   generalizes: '#f5c169',
 };
+const domainPalette = [
+  '#af98ff',
+  '#65c8ff',
+  '#ff92ad',
+  '#f5c169',
+  '#6adb98',
+  '#ffae68',
+  '#65cedf',
+  '#d98cff',
+  '#a8e063',
+  '#ff8a80',
+];
+const domainColors = Object.create(null);
+(D.groups || []).forEach((g, idx) => {
+  domainColors[g.name] = domainPalette[idx % domainPalette.length];
+});
+const domainColor = (g) => {
+  if (!g) return colors.zotero;
+  if (domainColors[g]) return domainColors[g];
+  let h = 0;
+  for (let i = 0; i < g.length; i++) h = (h * 31 + g.charCodeAt(i)) >>> 0;
+  return domainPalette[h % domainPalette.length];
+};
 const temperatures = { cold: '冷层', warm: '温层', hot: '热层', verified: '已核验' };
 const kinds = { note: '笔记', source: '文献', section: '章节', item: '条目', concept: '概念' };
-const color = (i) => colors[N[i].s] || '#87d8f4';
+const color = (i) => {
+  const n = N[i];
+  if (!n) return '#87d8f4';
+  if (state.colorByDomain && n.domain_group) return domainColor(n.domain_group);
+  return colors[n.s] || '#87d8f4';
+};
 const name = (s) => S[s].name;
 const src = (i) => name(N[i].s);
 const label = (i) =>
@@ -142,6 +177,10 @@ const state = {
   page: 0,
   filter: 'all',
   gap: 'reading_gap',
+  domainGroup: null,
+  domain: null,
+  project: null,
+  colorByDomain: (D.groups || []).length > 0,
 };
 if (opts.cold === false) state.temps.delete('cold');
 const historyStack = [];
@@ -248,6 +287,15 @@ function focusNode(i) {
     state.temps.add(n.c);
     if (n.a === 'stub') state.stubs = true;
   }
+  if (
+    (state.domain && n?.domain !== state.domain) ||
+    (state.domainGroup && n?.domain_group !== state.domainGroup) ||
+    (state.project && !(n?.projects || []).includes(state.project))
+  ) {
+    state.domain = null;
+    state.domainGroup = null;
+    state.project = null;
+  }
   navigate('focus', [i]);
   detail(i);
 }
@@ -338,7 +386,92 @@ function layers() {
   }
   chips('relations', state.rels, rels);
   chips('states', state.temps, temperatures);
+  renderDomains();
 }
+function renderDomains() {
+  const sec = $('domainSection');
+  const hasGroups = (D.groups || []).length > 0;
+  const hasProjects = (D.projects || []).length > 0;
+  sec.hidden = !hasGroups && !hasProjects;
+  const chip = $('domainChip');
+  const activeLabel = [
+    state.domain || state.domainGroup,
+    state.project,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  chip.hidden = !activeLabel;
+  if (activeLabel) chip.textContent = activeLabel + ' ×';
+  if (sec.hidden) return;
+  $('colorByDomain').classList.toggle('active', state.colorByDomain);
+  const box = $('domains');
+  box.replaceChildren();
+  for (const g of D.groups || []) {
+    const activeGroup = state.domainGroup === g.name;
+    const exactGroup = activeGroup && !state.domain;
+    const b = button('domainItem' + (exactGroup ? ' active' : ''), '', () => {
+      if (exactGroup) {
+        state.domainGroup = null;
+        state.domain = null;
+      } else {
+        state.domainGroup = g.name;
+        state.domain = null;
+        state.sources.add('zotero');
+      }
+      state.page = 0;
+      refresh();
+    });
+    b.style.setProperty('--color', domainColor(g.name));
+    b.title = g.name + ' (' + g.count + ')';
+    b.append(el('i', 'dot'), el('span', '', g.name), el('small', '', fmt(g.count)));
+    box.append(b);
+    if (activeGroup && g.subs?.length) {
+      const subWrap = el('div', 'domainSubs');
+      for (const sub of g.subs) {
+        const activeSub = state.domain === sub.name;
+        const sb = button('domainSub' + (activeSub ? ' active' : ''), '', () => {
+          state.domainGroup = g.name;
+          state.domain = activeSub ? null : sub.name;
+          state.sources.add('zotero');
+          state.page = 0;
+          refresh();
+        });
+        sb.style.setProperty('--color', domainColor(g.name));
+        sb.title = sub.name + ' (' + sub.count + ')';
+        sb.append(el('span', '', sub.label), el('small', '', fmt(sub.count)));
+        subWrap.append(sb);
+      }
+      box.append(subWrap);
+    }
+  }
+  const pWrap = $('projectsWrap');
+  const pBox = $('projects');
+  pWrap.hidden = !hasProjects;
+  pBox.replaceChildren();
+  for (const p of D.projects || []) {
+    const on = state.project === p.name;
+    const pb = button('projectChip' + (on ? ' active' : ''), p.name + ' · ' + fmt(p.count), () => {
+      state.project = on ? null : p.name;
+      if (state.project) state.sources.add('zotero');
+      state.page = 0;
+      refresh();
+    });
+    pBox.append(pb);
+  }
+}
+$('allDomains').onclick = $('domainChip').onclick = () => {
+  state.domainGroup = null;
+  state.domain = null;
+  state.project = null;
+  state.page = 0;
+  refresh();
+};
+$('colorByDomain').onclick = () => {
+  state.colorByDomain = !state.colorByDomain;
+  layers();
+  if (state.tab === 'map') invalidate();
+  else refresh();
+};
 $('all').onclick = () => {
   state.sources = new Set(Object.keys(S));
   state.stubs = true;
@@ -358,6 +491,9 @@ $('clear').onclick = () => {
   state.rels = new Set(Object.keys(rels));
   state.sources = new Set(Object.keys(S));
   state.stubs = true;
+  state.domainGroup = null;
+  state.domain = null;
+  state.project = null;
   navigate('trunk');
 };
 $('numN').textContent = fmt(data.stats.nodes);

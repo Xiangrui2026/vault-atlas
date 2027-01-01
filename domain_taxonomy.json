@@ -1,0 +1,582 @@
+{
+  "version": 1,
+  "description": "Vault Atlas Zotero 2-level Domain taxonomy (Collections = Domains ONLY, Tags = Projects).",
+  "fallback_domain": [
+    "99 · 通识与课程资料",
+    "地学、气候与社科通识"
+  ],
+  "low_confidence_threshold": 5.0,
+  "project_rules": [
+    {
+      "tag": "proj/chempilot",
+      "collection_substrings": [
+        "ChemPilot · 分析化学工作台",
+        "ChemPilot"
+      ],
+      "description": "ChemPilot 分析化学工作台项目文献"
+    }
+  ],
+  "groups": [
+    {
+      "name": "01 · AI for Chemistry & 科研智能体",
+      "subdomains": [
+        {
+          "name": "化学表征、数据与机器学习",
+          "legacy_collections": {
+            "化学 / 现代交叉方向 / 化学人工智能 / 化学数据与机器学习模型": 10.5,
+            "化学 / 现代交叉方向 / 化学人工智能 / 化学数据与机器学习模型 / 数据集与基准评测": 12.0,
+            "化学 / 现代交叉方向 / 化学人工智能": 4.0,
+            "化学 / 高预测性计算化学与神经网络": 5.0,
+            "化学 / 高预测性计算化学与神经网络 / AI驱动的现代计算化学综述": 6.0
+          },
+          "tags": [
+            "cheminformatics",
+            "MLIP",
+            "GNN",
+            "dataset",
+            "benchmark"
+          ],
+          "keywords": [
+            ["machine learning interatomic potential", 4.5],
+            ["neural network potential", 4.5],
+            ["molecular property prediction", 4.0],
+            ["molecular representation", 4.0],
+            ["graph neural network", 3.5],
+            ["chemistry-informed machine learning", 4.5],
+            ["chemical language model", 4.0],
+            ["foundation model for chemistry", 4.0],
+            ["cheminformatics", 3.5],
+            ["SMILES", 3.0],
+            ["SELFIES", 3.0],
+            ["QSAR", 3.5],
+            ["QSPR", 3.5],
+            ["ChemBERTa", 3.5],
+            ["benchmark", 2.0],
+            ["dataset", 2.0],
+            ["machine learning", 2.0],
+            ["deep learning", 2.0],
+            ["neural network", 2.0],
+            ["分子表征", 4.0],
+            ["机器学习势", 4.5],
+            ["化学数据", 3.5],
+            ["基准评测", 3.0],
+            ["化学人工智能", 3.0]
+          ]
+        },
+        {
+          "name": "反应预测与逆向设计",
+          "legacy_collections": {
+            "化学 / 现代交叉方向 / 化学人工智能 / 反应预测与逆向设计": 11.5
+          },
+          "tags": [
+            "retrosynthesis",
+            "synthesis-planning",
+            "generative"
+          ],
+          "keywords": [
+            ["retrosynthesis", 4.5],
+            ["reaction prediction", 4.5],
+            ["synthesis planning", 4.0],
+            ["reaction condition", 3.5],
+            ["reaction yield", 3.5],
+            ["inverse design", 4.0],
+            ["de novo design", 3.5],
+            ["molecular generation", 3.5],
+            ["generative model", 2.5],
+            ["diffusion model", 2.5],
+            ["catalyst design", 3.0],
+            ["逆合成", 4.5],
+            ["反应预测", 4.5],
+            ["逆向设计", 4.5],
+            ["合成路线", 4.0],
+            ["分子生成", 3.5]
+          ]
+        },
+        {
+          "name": "科研智能体与自主实验",
+          "legacy_collections": {
+            "化学 / 现代交叉方向 / 化学人工智能 / 科研智能体与自主实验": 10.5,
+            "化学 / 现代交叉方向 / 化学人工智能 / 科研智能体与自主实验 / 实验自动化与机器人": 12.0,
+            "化学 / 现代交叉方向 / 化学人工智能 / 科研智能体与自主实验 / 语言模型与科研智能体": 12.0,
+            "化学 / ChemPilot · 分析化学工作台 / 01 规划智能体与实验协议": 9.5,
+            "化学 / ChemPilot · 分析化学工作台 / 02 自动实验室与系统评测": 9.5
+          },
+          "tags": [
+            "agent",
+            "self-driving-lab",
+            "robotics",
+            "Computer Science - Robotics"
+          ],
+          "keywords": [
+            ["self-driving lab", 5.0],
+            ["self-driving laboratories", 5.0],
+            ["autonomous laboratory", 4.5],
+            ["autonomous chemical research", 4.5],
+            ["robotic ai chemist", 4.5],
+            ["robotic chemistry", 4.5],
+            ["lab automation", 4.0],
+            ["multi-agent", 3.5],
+            ["multiagent", 3.5],
+            ["llm agent", 4.0],
+            ["language model agents", 4.0],
+            ["authorization-bounded agent", 4.5],
+            ["agentic self-driving", 5.0],
+            ["chemcrow", 4.5],
+            ["coscientist", 4.5],
+            ["chemos", 4.5],
+            ["autolabs", 4.5],
+            ["labrobfail", 4.5],
+            ["adept framework", 4.0],
+            ["autotitrator", 4.0],
+            ["phbot", 4.5],
+            ["auto-reactometry", 4.5],
+            ["automated gravimetric", 4.0],
+            ["protocol refinement", 3.5],
+            ["科研智能体", 4.5],
+            ["自主实验", 4.5],
+            ["自动实验室", 4.5],
+            ["智能滴定", 4.0],
+            ["实验自动化", 4.0],
+            ["机器人", 2.5]
+          ]
+        },
+        {
+          "name": "通用 AI 与大模型基础",
+          "legacy_collections": {
+            "计算机 / AI": 11.0,
+            "计算机": 4.0
+          },
+          "tags": [
+            "LLM",
+            "GPT",
+            "OpenAI",
+            "DeepSeek",
+            "open-weight",
+            "model-card",
+            "system-card",
+            "MoE",
+            "long-context",
+            "reasoning",
+            "foundational",
+            "architecture",
+            "RL",
+            "Computer Science - Artificial Intelligence",
+            "Computer Science - Machine Learning"
+          ],
+          "keywords": [
+            ["large language model", 3.5],
+            ["transformer", 3.0],
+            ["mixture of experts", 4.0],
+            ["scaling law", 4.0],
+            ["reinforcement learning", 3.0],
+            ["chain-of-thought", 3.5],
+            ["system card", 4.0],
+            ["model card", 4.0],
+            ["gpt-4", 4.0],
+            ["gpt-3", 4.0],
+            ["deepseek", 4.0],
+            ["llama", 3.5],
+            ["qwen", 3.5],
+            ["claude", 3.0],
+            ["gemini", 3.0],
+            ["pretraining", 3.0],
+            ["fine-tuning", 2.5],
+            ["rlhf", 3.5],
+            ["learn then test", 4.0],
+            ["calibrating predictive algorithms", 4.0],
+            ["active data selection", 4.0],
+            ["information seeking", 3.0],
+            ["大模型", 3.5],
+            ["语言模型", 3.0],
+            ["强化学习", 3.0]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "02 · 计算化学与分子模拟",
+      "subdomains": [
+        {
+          "name": "量子化学与电子结构",
+          "legacy_collections": {
+            "化学 / 现代交叉方向 / 计算化学 / 量子化学与电子结构": 11.5,
+            "化学 / 现代交叉方向 / 计算化学": 4.0
+          },
+          "tags": [
+            "Physics - Chemical Physics",
+            "DFT",
+            "quantum-chemistry"
+          ],
+          "keywords": [
+            ["density functional theory", 4.5],
+            ["electronic structure", 4.5],
+            ["quantum chemistry", 4.5],
+            ["coupled cluster", 4.5],
+            ["hartree-fock", 4.5],
+            ["ab initio", 3.5],
+            ["exchange-correlation", 4.0],
+            ["kohn-sham", 4.0],
+            ["basis set", 3.5],
+            ["td-dft", 4.0],
+            ["wave function", 3.5],
+            ["dft", 3.0],
+            ["orca", 2.5],
+            ["vasp", 2.5],
+            ["量子化学", 4.5],
+            ["电子结构", 4.5],
+            ["密度泛函", 4.5],
+            ["从头算", 4.0]
+          ]
+        },
+        {
+          "name": "分子模拟、采样与自由能",
+          "legacy_collections": {
+            "化学 / 现代交叉方向 / 计算化学 / 分子模拟、采样与自由能": 11.5
+          },
+          "tags": [
+            "molecular-dynamics",
+            "free-energy",
+            "sampling"
+          ],
+          "keywords": [
+            ["molecular dynamics", 4.5],
+            ["free energy", 4.0],
+            ["enhanced sampling", 4.5],
+            ["metadynamics", 4.5],
+            ["umbrella sampling", 4.5],
+            ["monte carlo", 3.5],
+            ["force field", 3.5],
+            ["coarse-grained", 3.5],
+            ["collective variable", 4.0],
+            ["rare event", 3.5],
+            ["gromacs", 3.5],
+            ["lammps", 3.5],
+            ["openmm", 3.5],
+            ["分子动力学", 4.5],
+            ["自由能", 4.0],
+            ["增强采样", 4.5],
+            ["力场", 3.5]
+          ]
+        },
+        {
+          "name": "生物分子结构与对接",
+          "legacy_collections": {
+            "化学 / 现代交叉方向 / 计算化学 / 生物分子结构与分子对接": 11.5
+          },
+          "tags": [
+            "protein",
+            "docking"
+          ],
+          "keywords": [
+            ["molecular docking", 4.5],
+            ["protein folding", 4.5],
+            ["alphafold", 4.5],
+            ["rosettafold", 4.5],
+            ["protein-ligand", 4.5],
+            ["binding affinity", 3.5],
+            ["drug discovery", 3.0],
+            ["structural biology", 3.5],
+            ["biomolecular", 3.0],
+            ["蛋白质结构", 4.5],
+            ["分子对接", 4.5],
+            ["生物分子", 4.0]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "03 · 水处理与水质分析",
+      "subdomains": [
+        {
+          "name": "膜分离与电驱动分离",
+          "legacy_collections": {
+            "化学 / 现代交叉方向 / 水处理与高纯水 / 反渗透与膜材料": 11.5,
+            "化学 / 现代交叉方向 / 水处理与高纯水 / 电驱动分离与离子交换": 11.5
+          },
+          "tags": [
+            "membrane",
+            "reverse-osmosis",
+            "electrodialysis"
+          ],
+          "keywords": [
+            ["reverse osmosis", 4.5],
+            ["nanofiltration", 4.5],
+            ["ultrafiltration", 4.0],
+            ["electrodialysis", 4.5],
+            ["electrodeionization", 4.5],
+            ["capacitive deionization", 4.5],
+            ["ion exchange", 4.0],
+            ["polyamide membrane", 4.5],
+            ["membrane", 3.0],
+            ["反渗透", 4.5],
+            ["纳滤", 4.5],
+            ["膜分离", 4.5],
+            ["电渗析", 4.5],
+            ["离子交换", 4.0],
+            ["电去离子", 4.5]
+          ]
+        },
+        {
+          "name": "热法相变与水处理工艺",
+          "legacy_collections": {
+            "化学 / 现代交叉方向 / 水处理与高纯水 / 热法、相变与取水技术": 11.5,
+            "化学 / 现代交叉方向 / 水处理与高纯水 / 工艺综述与系统设计": 10.5,
+            "化学 / 现代交叉方向 / 水处理与高纯水": 4.0
+          },
+          "tags": [
+            "desalination",
+            "water-treatment"
+          ],
+          "keywords": [
+            ["desalination", 4.0],
+            ["solar evaporation", 4.5],
+            ["interfacial evaporation", 4.5],
+            ["atmospheric water harvesting", 4.5],
+            ["multi-stage flash", 4.5],
+            ["multi-effect distillation", 4.5],
+            ["vapor compression", 4.0],
+            ["distillation", 3.0],
+            ["ultrapure water", 3.5],
+            ["zero liquid discharge", 4.0],
+            ["water treatment", 3.0],
+            ["海水淡化", 4.5],
+            ["太阳能蒸发", 4.5],
+            ["取水", 4.0],
+            ["蒸馏", 3.5],
+            ["超纯水", 3.5],
+            ["高纯水", 3.5],
+            ["水处理工艺", 4.0]
+          ]
+        },
+        {
+          "name": "水质分析、标准与痕量污染",
+          "legacy_collections": {
+            "化学 / 分析化学 / 水质分析与痕量污染控制": 11.5,
+            "化学 / 现代交叉方向 / 水处理与高纯水 / 应用场景与水质标准": 10.5
+          },
+          "tags": [
+            "water-quality",
+            "water-analysis"
+          ],
+          "keywords": [
+            ["water quality", 4.5],
+            ["drinking water", 4.0],
+            ["water sample", 4.0],
+            ["trace contaminant", 4.5],
+            ["disinfection byproduct", 4.5],
+            ["pfas", 4.0],
+            ["microplastic", 4.0],
+            ["heavy metal", 3.0],
+            ["wastewater", 3.5],
+            ["water standard", 4.0],
+            ["semiconductor water", 4.0],
+            ["水质分析", 4.5],
+            ["水质标准", 4.5],
+            ["痕量污染", 4.5],
+            ["饮用水", 4.0]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "04 · 功能材料与经典化学",
+      "subdomains": [
+        {
+          "name": "半导体聚合物与钙钛矿",
+          "legacy_collections": {
+            "化学 / 现代交叉方向 / 半导体聚合物": 11.5,
+            "化学 / 现代交叉方向 / 钙钛矿材料": 11.5
+          },
+          "tags": [
+            "semiconductor",
+            "photocatalysis",
+            "MOF",
+            "Condensed Matter - Materials Science"
+          ],
+          "keywords": [
+            ["conjugated polymer", 4.5],
+            ["semiconducting polymer", 4.5],
+            ["organic semiconductor", 4.5],
+            ["perovskite", 4.5],
+            ["photocatalysis", 4.0],
+            ["photocatalyst", 4.0],
+            ["metal-organic framework", 4.0],
+            ["solar cell", 3.5],
+            ["photovoltaics", 3.5],
+            ["band gap", 3.0],
+            ["半导体聚合物", 4.5],
+            ["共轭聚合物", 4.5],
+            ["钙钛矿", 4.5],
+            ["光催化", 4.0]
+          ]
+        },
+        {
+          "name": "无机与金属有机化学",
+          "legacy_collections": {
+            "化学 / 无机化学 / 金属有机化学": 12.0,
+            "化学 / 无机化学": 8.5,
+            "化学 / 有机化学": 7.0
+          },
+          "tags": [
+            "organometallic",
+            "inorganic"
+          ],
+          "keywords": [
+            ["metallabenzene", 5.0],
+            ["metallaaromatic", 5.0],
+            ["osmabenzene", 5.0],
+            ["platinabenzene", 5.0],
+            ["organometallic", 4.5],
+            ["coordination chemistry", 4.0],
+            ["transition metal complex", 4.0],
+            ["inorganic chemistry", 4.0],
+            ["金属有机", 4.5],
+            ["无机化学", 4.0],
+            ["配位化学", 4.0],
+            ["金属苯", 5.0],
+            ["金属芳香性", 5.0]
+          ]
+        },
+        {
+          "name": "物理化学、电化学与分析基础",
+          "legacy_collections": {
+            "化学 / 物理化学 / 电化学与界面过程": 11.5,
+            "化学 / 物理化学": 7.5,
+            "化学 / 分析化学 / 化学平衡与物种分析": 11.5,
+            "化学 / 分析化学 / 光学与图像分析": 10.5,
+            "化学 / 分析化学": 7.5,
+            "化学 / ChemPilot · 分析化学工作台 / 03 平衡模拟与滴定控制": 5.5,
+            "化学 / ChemPilot · 分析化学工作台 / 05 成像与现场快检": 7.5,
+            "化学 / ChemPilot · 分析化学工作台 / 06 方法验证与风险控制": 6.5,
+            "化学 / ChemPilot · 分析化学工作台 / 07 食品基质与多组分测定": 8.5,
+            "化学": 2.0
+          },
+          "tags": [
+            "electrochemistry",
+            "physical-chemistry",
+            "analytical-chemistry"
+          ],
+          "keywords": [
+            ["electrochemistry", 4.5],
+            ["cyclic voltammetry", 4.5],
+            ["smartphone-based", 4.5],
+            ["smartphone-enabled colorimetry", 5.0],
+            ["colorimetric", 4.0],
+            ["digital image colorimetry", 4.5],
+            ["digital imaging devices", 4.5],
+            ["fluorimetry", 4.0],
+            ["phreeqc", 5.0],
+            ["hyss", 4.5],
+            ["speciation", 4.0],
+            ["equilibrium constant", 4.5],
+            ["potentiometric titration", 4.5],
+            ["validation of analytical", 5.0],
+            ["analytical methods", 4.5],
+            ["qualitative chemical analysis", 4.5],
+            ["analytical chemistry", 4.0],
+            ["thermodynamics", 3.5],
+            ["kinetics", 3.0],
+            ["transglutaminase", 4.0],
+            ["电化学", 4.5],
+            ["物理化学", 4.0],
+            ["分析化学", 4.0],
+            ["化学平衡", 4.0],
+            ["方法验证", 4.0],
+            ["比色", 3.5]
+          ]
+        },
+        {
+          "name": "化学实验室安全与危化品规范",
+          "legacy_collections": {
+            "化学 / 化学实验室安全 / 事故案例与调查": 12.0,
+            "化学 / 化学实验室安全 / 危险废物与处置": 12.0,
+            "化学 / 化学实验室安全 / 安全教学与风险评估": 12.0,
+            "化学 / 化学实验室安全 / 安全规范与危化品管理": 12.0,
+            "化学 / 化学实验室安全": 10.0
+          },
+          "tags": [
+            "lab-safety",
+            "safety"
+          ],
+          "keywords": [
+            ["laboratory safety", 5.0],
+            ["chemical safety", 5.0],
+            ["hazardous waste", 4.5],
+            ["accident investigation", 4.5],
+            ["risk assessment", 3.5],
+            ["safety regulation", 4.5],
+            ["fume hood", 4.5],
+            ["实验室安全", 5.0],
+            ["危化品", 5.0],
+            ["危险废物", 5.0],
+            ["事故调查", 4.5],
+            ["安全规范", 4.5]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "99 · 通识与课程资料",
+      "subdomains": [
+        {
+          "name": "传统文化与遗产",
+          "legacy_collections": {
+            "传统文化 / 历法与节气": 12.0,
+            "传统文化 / 文化史与民俗": 12.0,
+            "传统文化 / 文化遗产传承与教育": 12.0,
+            "传统文化": 10.0
+          },
+          "tags": [
+            "heritage",
+            "culture"
+          ],
+          "keywords": [
+            ["传统文化", 4.5],
+            ["文化遗产", 4.5],
+            ["非遗", 4.5],
+            ["民俗", 4.5],
+            ["节气", 4.5],
+            ["历法", 4.5],
+            ["文化史", 4.0],
+            ["intangible cultural heritage", 4.5],
+            ["folklore", 4.0]
+          ]
+        },
+        {
+          "name": "地学、气候与社科通识",
+          "legacy_collections": {
+            "地球与环境科学 / 地球物理与天文": 12.0,
+            "地球与环境科学 / 气候与物候": 12.0,
+            "地球与环境科学": 10.0,
+            "心理与行为科学": 11.0,
+            "社会与文化": 11.0,
+            "数学": 8.0,
+            "物理学": 8.0
+          },
+          "tags": [
+            "climate",
+            "psychology",
+            "sociology"
+          ],
+          "keywords": [
+            ["climate", 3.5],
+            ["phenology", 4.5],
+            ["geophysics", 4.5],
+            ["astronomy", 4.5],
+            ["procrastination", 4.5],
+            ["wakefulness", 4.5],
+            ["sleep", 3.5],
+            ["semigroup", 4.5],
+            ["lattice theory", 4.5],
+            ["气候", 4.0],
+            ["物候", 4.5],
+            ["地球物理", 4.5],
+            ["天文", 4.0],
+            ["心理", 4.0],
+            ["行为科学", 4.5]
+          ]
+        }
+      ]
+    }
+  ]
+}

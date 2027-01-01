@@ -1,0 +1,821 @@
+"""Zotero Domain classification & reorganization engine for Vault Atlas.
+
+Policy:
+- Collections = Domains ONLY (strict 2-level hierarchy: Major Domain / Sub-domain).
+- Each top-level item has ONE primary Domain collection.
+- Zero empty shell collections; zero project folders inside collections.
+- Tags = Projects (e.g. `proj/chempilot`), preserving all existing user tags.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import secrets
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+from collections import defaultdict
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+HOME = Path(__file__).resolve().parents[1]
+TAXONOMY_PATH = HOME / "domain_taxonomy.json"
+ZOTERO_KEY_ALPHABET = "23456789ABCDEFGHIJKLMNPQRSTUVWXZ"
+EXCLUDED_ITEM_TYPES = ("attachment", "note", "annotation")
+
+
+def _utc_timestamp() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _generate_zotero_key(existing_keys: set[str]) -> str:
+    for _ in range(1000):
+        key = "".join(secrets.choice(ZOTERO_KEY_ALPHABET) for _ in range(8))
+        if key not in existing_keys:
+            existing_keys.add(key)
+            return key
+    raise RuntimeError("无法生成唯一的 8 位 Zotero key")
+
+
+def _is_zotero_running() -> bool:
+    if os.name == "nt":
+        proc = subprocess.run(
+            ["tasklist", "/FI", "IMAGENAME eq zotero.exe", "/FO", "CSV", "/NH"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        out = (proc.stdout or "").lower()
+        return "zotero.exe" in out
+    proc = subprocess.run(["pgrep", "-xi", "zotero"], capture_output=True, text=True, check=False)
+    return proc.returncode == 0
+
+
+def _resolve_zotero_source(k) -> tuple[Path, int, Path]:
+    """Return (zotero_dir, library_id, home_dir)."""
+    if k is not None:
+        home = Path(k.home).resolve()
+        src = k.sources.get("zotero") if hasattr(k, "sources") else None
+        if src:
+            return Path(src["path"]).resolve(), int(src.get("library", 1)), home
+    return (Path.home() / "Zotero").resolve(), 1, HOME
+
+
+def _load_taxonomy(path: Path = TAXONOMY_PATH) -> dict:
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def _load_overrides(overrides) -> dict[str, dict]:
+    """Normalize overrides from None, JSON path, or dict into {item_key: {domain_group, sub_domain, projects}}."""
+    if not overrides:
+        return {}
+    if isinstance(overrides, (str, Path)):
+        raw = json.loads(Path(overrides).read_text(encoding="utf-8-sig"))
+    elif isinstance(overrides, dict):
+        raw = overrides
+    else:
+        raise ValueError("overrides 必须为 JSON 路径或字典")
+
+    out: dict[str, dict] = {}
+    for item_key, spec in raw.items():
+        if isinstance(spec, str):
+            parts = [p.strip() for p in spec.split("/", 1)]
+            if len(parts) != 2 or not parts[0] or not parts[1]:
+                raise ValueError(f"覆盖项 {item_key} 格式无效，应为 'group / sub': {spec!r}")
+            out[item_key] = {"domain_group": parts[0], "sub_domain": parts[1], "projects": []}
+        elif isinstance(spec, dict):
+            grp = spec.get("domain_group") or spec.get("group")
+            sub = spec.get("sub_domain") or spec.get("sub")
+            if not grp or not sub:
+                dom = spec.get("domain", "")
+                parts = [p.strip() for p in dom.split("/", 1)]
+                if len(parts) == 2:
+                    grp, sub = parts
+            if not grp or not sub:
+                raise ValueError(f"覆盖项 {item_key} 缺少 domain_group/sub_domain")
+            projs = [str(p).lstrip("#").strip() for p in spec.get("projects", []) if str(p).strip()]
+            out[item_key] = {"domain_group": grp, "sub_domain": sub, "projects": projs}
+        else:
+            raise ValueError(f"覆盖项 {item_key} 类型无效")
+    return out
+
+
+@contextmanager
+def _readonly_zotero_snapshot(zotero_dir: Path, work_dir: Path):
+    """Copy zotero.sqlite (+wal/shm) to a private temp dir and open read-only."""
+    names = ("zotero.sqlite", "zotero.sqlite-wal", "zotero.sqlite-shm")
+
+    def stamp():
+        return [
+            (n, (zotero_dir / n).stat().st_size, (zotero_dir / n).stat().st_mtime_ns)
+            for n in names
+            if (zotero_dir / n).exists()
+        ]
+
+    for _ in range(3):
+        with tempfile.TemporaryDirectory(dir=work_dir) as td:
+            td_path = Path(td)
+            before = stamp()
+            if not before or before[0][0] != "zotero.sqlite":
+                raise FileNotFoundError(f"未找到 Zotero 数据库: {zotero_dir / 'zotero.sqlite'}")
+            for n, _, _ in before:
+                shutil.copyfile(zotero_dir / n, td_path / n)
+            if stamp() != before:
+                continue
+            db = sqlite3.connect(td_path / "zotero.sqlite")
+            db.row_factory = sqlite3.Row
+            try:
+                db.execute("PRAGMA query_only=ON")
+                if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                    raise ValueError("Zotero 快照完整性检查失败")
+                yield db
+            finally:
+                db.close()
+            return
+    raise RuntimeError("Zotero 数据库正在变动，请稍后重试")
+
+
+def _backup_zotero_db(zotero_dir: Path, home_dir: Path) -> Path:
+    """Copy zotero.sqlite (and -wal/-shm if present) to .private/zotero_backups/."""
+    backup_dir = home_dir / ".private" / "zotero_backups"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    dst_main = backup_dir / f"zotero_{ts}.sqlite"
+    src_main = zotero_dir / "zotero.sqlite"
+    if not src_main.exists():
+        raise FileNotFoundError(f"未找到 Zotero 数据库: {src_main}")
+    shutil.copy2(src_main, dst_main)
+    for suffix in ("-wal", "-shm"):
+        src_extra = zotero_dir / f"zotero.sqlite{suffix}"
+        if src_extra.exists():
+            shutil.copy2(src_extra, backup_dir / f"zotero_{ts}.sqlite{suffix}")
+    return dst_main
+
+
+def _read_zotero_state(db: sqlite3.Connection, library_id: int) -> tuple[dict, list[dict]]:
+    """Read collections and all non-deleted top-level items from Zotero DB."""
+    if not db.execute(
+        "SELECT 1 FROM libraries WHERE libraryID=? AND type='user'", (library_id,)
+    ).fetchone():
+        raise ValueError(f"仅支持本机个人文库 (libraryID={library_id})")
+
+    cols = [
+        dict(r)
+        for r in db.execute(
+            """SELECT collectionID, collectionName, parentCollectionID, key, version, synced
+               FROM collections WHERE libraryID=? ORDER BY collectionID""",
+            (library_id,),
+        )
+    ]
+    col_by_id = {c["collectionID"]: c for c in cols}
+
+    def col_path(cid: int) -> str:
+        parts = []
+        seen = set()
+        cur = cid
+        while cur and cur in col_by_id and cur not in seen:
+            seen.add(cur)
+            parts.append(col_by_id[cur]["collectionName"])
+            cur = col_by_id[cur]["parentCollectionID"]
+        return " / ".join(reversed(parts))
+
+    for c in cols:
+        c["path"] = col_path(c["collectionID"])
+
+    placeholders = ",".join("?" for _ in EXCLUDED_ITEM_TYPES)
+    items_map = {}
+    for r in db.execute(
+        f"""SELECT i.itemID, i.key, it.typeName
+            FROM items i
+            JOIN itemTypes it USING(itemTypeID)
+            WHERE i.libraryID=?
+              AND i.itemID NOT IN (SELECT itemID FROM deletedItems)
+              AND it.typeName NOT IN ({placeholders})
+            ORDER BY i.itemID""",
+        (library_id, *EXCLUDED_ITEM_TYPES),
+    ):
+        items_map[r["itemID"]] = dict(r)
+
+    fields_map: dict[int, dict[str, str]] = defaultdict(dict)
+    for r in db.execute(
+        """SELECT id.itemID, f.fieldName, v.value
+           FROM itemData id
+           JOIN fields f USING(fieldID)
+           JOIN itemDataValues v USING(valueID)"""
+    ):
+        if r["itemID"] in items_map and r["value"] is not None:
+            fields_map[r["itemID"]][r["fieldName"]] = str(r["value"])
+
+    item_cols: dict[int, list[str]] = defaultdict(list)
+    for r in db.execute("SELECT collectionID, itemID FROM collectionItems"):
+        if r["itemID"] in items_map and r["collectionID"] in col_by_id:
+            item_cols[r["itemID"]].append(col_by_id[r["collectionID"]]["path"])
+
+    item_tags: dict[int, list[str]] = defaultdict(list)
+    for r in db.execute(
+        """SELECT it.itemID, t.name
+           FROM itemTags it
+           JOIN tags t USING(tagID)
+           ORDER BY t.name"""
+    ):
+        if r["itemID"] in items_map:
+            item_tags[r["itemID"]].append(r["name"])
+
+    items = []
+    for iid, base in items_map.items():
+        f = fields_map[iid]
+        items.append(
+            {
+                "itemID": iid,
+                "key": base["key"],
+                "type": base["typeName"],
+                "title": f.get("title") or base["key"],
+                "journal": f.get("publicationTitle")
+                or f.get("proceedingsTitle")
+                or f.get("bookTitle")
+                or "",
+                "abstract": f.get("abstractNote") or "",
+                "collections": sorted(set(item_cols[iid])),
+                "tags": sorted(set(item_tags[iid])),
+            }
+        )
+
+    return {"by_id": col_by_id, "all": cols}, items
+
+
+def _term_in_text(term: str, text_lower: str) -> bool:
+    t = term.lower().strip()
+    if not t:
+        return False
+    # For short ASCII tokens (<= 4 chars like DFT, MOF, RL, MoE), enforce word boundaries
+    if len(t) <= 4 and t.isascii() and t.isalnum():
+        return re.search(rf"(?<![a-z0-9]){re.escape(t)}(?![a-z0-9])", text_lower) is not None
+    return t in text_lower
+
+
+def _detect_project_tags(item: dict, taxonomy: dict, override_projects: list[str]) -> list[str]:
+    found: set[str] = set()
+    # Preserve existing proj/* tags
+    for t in item["tags"]:
+        norm_t = t.lstrip("#").strip()
+        if norm_t.lower().startswith("proj/"):
+            found.add(norm_t)
+    # Apply taxonomy project rules based on existing collections
+    for rule in taxonomy.get("project_rules", []):
+        tag = rule["tag"]
+        subs = rule.get("collection_substrings", [])
+        if any(any(sub in c for sub in subs) for c in item["collections"]):
+            found.add(tag)
+    for p in override_projects:
+        found.add(p)
+    return sorted(found)
+
+
+def classify_items(
+    items: list[dict],
+    taxonomy: dict,
+    *,
+    reorganize_all: bool = False,
+    overrides: dict[str, dict] | None = None,
+) -> list[dict]:
+    """Classify top-level Zotero items into a strict 2-level Domain taxonomy."""
+    overrides = overrides or {}
+    valid_pairs: set[tuple[str, str]] = set()
+    valid_paths: set[str] = set()
+    domain_specs: list[dict] = []
+
+    for g_idx, grp in enumerate(taxonomy["groups"]):
+        g_name = grp["name"]
+        for s_idx, sub in enumerate(grp["subdomains"]):
+            s_name = sub["name"]
+            valid_pairs.add((g_name, s_name))
+            valid_paths.add(f"{g_name} / {s_name}")
+            domain_specs.append(
+                {
+                    "group": g_name,
+                    "sub": s_name,
+                    "path": f"{g_name} / {s_name}",
+                    "order": (g_idx, s_idx),
+                    "legacy_collections": sub.get("legacy_collections", {}),
+                    "tags": {t.lower() for t in sub.get("tags", [])},
+                    "keywords": sub.get("keywords", []),
+                }
+            )
+
+    fallback_group, fallback_sub = taxonomy["fallback_domain"]
+    if (fallback_group, fallback_sub) not in valid_pairs:
+        raise ValueError(f"fallback_domain 不在分类树中: {taxonomy['fallback_domain']}")
+    low_threshold = float(taxonomy.get("low_confidence_threshold", 5.0))
+
+    results: list[dict] = []
+    for item in items:
+        key = item["key"]
+        existing_cols = item["collections"]
+        ov = overrides.get(key)
+        project_tags = _detect_project_tags(item, taxonomy, ov["projects"] if ov else [])
+
+        # Incremental mode: preserve items already cleanly in recognized taxonomy collection(s)
+        if not reorganize_all and not ov and existing_cols and all(c in valid_paths for c in existing_cols):
+            first = existing_cols[0]
+            g_name, s_name = [p.strip() for p in first.split(" / ", 1)]
+            results.append(
+                {
+                    "itemID": item["itemID"],
+                    "key": key,
+                    "title": item["title"],
+                    "domain_group": g_name,
+                    "sub_domain": s_name,
+                    "domain": first,
+                    "projects": project_tags,
+                    "old_collections": existing_cols,
+                    "score": 100.0,
+                    "reason": "kept_existing_taxonomy",
+                    "action": "keep",
+                    "low_confidence": False,
+                }
+            )
+            continue
+
+        if ov:
+            g_name, s_name = ov["domain_group"], ov["sub_domain"]
+            if (g_name, s_name) not in valid_pairs:
+                raise ValueError(f"覆盖项 {key} 指向未知领域: {g_name} / {s_name}")
+            target_path = f"{g_name} / {s_name}"
+            changed = existing_cols != [target_path] or any(
+                p not in item["tags"] for p in project_tags
+            )
+            results.append(
+                {
+                    "itemID": item["itemID"],
+                    "key": key,
+                    "title": item["title"],
+                    "domain_group": g_name,
+                    "sub_domain": s_name,
+                    "domain": target_path,
+                    "projects": project_tags,
+                    "old_collections": existing_cols,
+                    "score": 999.0,
+                    "reason": "manual_override",
+                    "action": "reassign" if changed else "keep",
+                    "low_confidence": False,
+                }
+            )
+            continue
+
+        title_l = item["title"].lower()
+        journal_l = item["journal"].lower()
+        abstract_l = item["abstract"].lower()
+        tags_l = {t.lower() for t in item["tags"]}
+
+        best_spec = None
+        best_score = -1.0
+        best_reasons: list[str] = []
+
+        for spec in domain_specs:
+            score = 0.0
+            reasons: list[str] = []
+
+            # 1. Existing collection exact match (take highest matching weight per domain)
+            col_best = 0.0
+            col_hit = None
+            for c in existing_cols:
+                if c == spec["path"]:
+                    if 12.0 > col_best:
+                        col_best = 12.0
+                        col_hit = c
+                w = spec["legacy_collections"].get(c, 0.0)
+                if w > col_best:
+                    col_best = float(w)
+                    col_hit = c
+            if col_best > 0:
+                score += col_best
+                reasons.append(f"col:{col_hit}({col_best:.1f})")
+
+            # 2. Tag hits (capped to avoid tag spam dominating collection/title)
+            tag_hits = sorted(tags_l & spec["tags"])
+            if tag_hits:
+                t_score = min(6.0, 2.0 * len(tag_hits))
+                score += t_score
+                reasons.append(f"tags:{','.join(tag_hits[:3])}({t_score:.1f})")
+
+            # 3. Keyword hits across title (x1.5), journal (x0.8), abstract (x0.5)
+            kw_score = 0.0
+            kw_hits: list[str] = []
+            for term, weight in spec["keywords"]:
+                w = float(weight)
+                hit_w = 0.0
+                if _term_in_text(term, title_l):
+                    hit_w = max(hit_w, w * 1.5)
+                if journal_l and _term_in_text(term, journal_l):
+                    hit_w = max(hit_w, w * 0.8)
+                if abstract_l and _term_in_text(term, abstract_l):
+                    hit_w = max(hit_w, w * 0.5)
+                if hit_w > 0:
+                    kw_score += hit_w
+                    kw_hits.append(term)
+            if kw_score > 0:
+                # Cap keyword contribution gently so extreme abstract length doesn't distort
+                capped_kw = min(14.0, kw_score)
+                score += capped_kw
+                reasons.append(f"kw:{','.join(kw_hits[:3])}({capped_kw:.1f})")
+
+            if score > best_score:
+                best_score = score
+                best_spec = spec
+                best_reasons = reasons
+
+        if best_spec is None or best_score <= 0.0:
+            g_name, s_name = fallback_group, fallback_sub
+            reason = "fallback_default"
+            best_score = 0.0
+        else:
+            g_name, s_name = best_spec["group"], best_spec["sub"]
+            reason = "; ".join(best_reasons[:3])
+
+        target_path = f"{g_name} / {s_name}"
+        changed = existing_cols != [target_path] or any(
+            p not in item["tags"] for p in project_tags
+        )
+        results.append(
+            {
+                "itemID": item["itemID"],
+                "key": key,
+                "title": item["title"],
+                "domain_group": g_name,
+                "sub_domain": s_name,
+                "domain": target_path,
+                "projects": project_tags,
+                "old_collections": existing_cols,
+                "score": round(best_score, 2),
+                "reason": reason,
+                "action": "reassign" if changed else "keep",
+                "low_confidence": best_score < low_threshold,
+            }
+        )
+
+    return results
+
+
+def _apply_plan(
+    zotero_dir: Path,
+    library_id: int,
+    home_dir: Path,
+    taxonomy: dict,
+    plan_items: list[dict],
+    *,
+    reorganize_all: bool,
+) -> dict:
+    """Execute transactional reorganization on ~/Zotero/zotero.sqlite with safety rails."""
+    if _is_zotero_running():
+        raise RuntimeError("检测到 Zotero (zotero.exe) 正在运行，请先完全关闭 Zotero 后再执行 --apply")
+
+    backup_path = _backup_zotero_db(zotero_dir, home_dir)
+    db_path = zotero_dir / "zotero.sqlite"
+    ts = _utc_timestamp()
+
+    # Determine which target (group, sub) collections are actually needed (zero empty shells)
+    needed_pairs: set[tuple[str, str]] = {
+        (p["domain_group"], p["sub_domain"]) for p in plan_items
+    }
+    needed_groups: list[str] = [
+        g["name"] for g in taxonomy["groups"] if any(gp == g["name"] for gp, _ in needed_pairs)
+    ]
+
+    db = sqlite3.connect(db_path, timeout=30)
+    db.row_factory = sqlite3.Row
+    try:
+        db.execute("PRAGMA foreign_keys = ON")
+        db.execute("BEGIN IMMEDIATE")
+
+        # Existing keys to prevent collision
+        existing_keys: set[str] = {
+            r[0]
+            for r in db.execute(
+                "SELECT key FROM collections WHERE libraryID=? UNION SELECT key FROM items WHERE libraryID=?",
+                (library_id, library_id),
+            )
+        }
+
+        # Map existing collections by (parentCollectionID, collectionName)
+        existing_cols: dict[tuple[int | None, str], int] = {
+            (r["parentCollectionID"], r["collectionName"]): r["collectionID"]
+            for r in db.execute(
+                "SELECT collectionID, parentCollectionID, collectionName FROM collections WHERE libraryID=?",
+                (library_id,),
+            )
+        }
+
+        def ensure_collection(name: str, parent_id: int | None) -> int:
+            lookup = (parent_id, name)
+            if lookup in existing_cols:
+                return existing_cols[lookup]
+            new_key = _generate_zotero_key(existing_keys)
+            cur = db.execute(
+                """INSERT INTO collections
+                   (collectionName, parentCollectionID, clientDateModified, libraryID, key, version, clientVersion, synced)
+                   VALUES (?, ?, ?, ?, ?, 0, 0, 0)""",
+                (name, parent_id, ts, library_id, new_key),
+            )
+            cid = int(cur.lastrowid)
+            existing_cols[lookup] = cid
+            return cid
+
+        # 1. Create / reuse 2-level Domain collections
+        group_ids: dict[str, int] = {}
+        sub_ids: dict[tuple[str, str], int] = {}
+        keep_collection_ids: set[int] = set()
+
+        for g_name in needed_groups:
+            gid = ensure_collection(g_name, None)
+            group_ids[g_name] = gid
+            keep_collection_ids.add(gid)
+
+        for grp in taxonomy["groups"]:
+            g_name = grp["name"]
+            if g_name not in group_ids:
+                continue
+            for sub in grp["subdomains"]:
+                s_name = sub["name"]
+                if (g_name, s_name) in needed_pairs:
+                    sid = ensure_collection(s_name, group_ids[g_name])
+                    sub_ids[(g_name, s_name)] = sid
+                    keep_collection_ids.add(sid)
+
+        # 2. Ensure project tags exist in `tags`
+        all_proj_tags = sorted({t for p in plan_items for t in p["projects"]})
+        tag_id_map: dict[str, int] = {}
+        for tname in all_proj_tags:
+            row = db.execute("SELECT tagID FROM tags WHERE name=?", (tname,)).fetchone()
+            if row:
+                tag_id_map[tname] = int(row["tagID"])
+            else:
+                cur = db.execute(
+                    "INSERT INTO tags (name, nameNormalized) VALUES (?, ?)",
+                    (tname, tname.lower()),
+                )
+                tag_id_map[tname] = int(cur.lastrowid)
+
+        # 3. Reassign collectionItems and attach project tags
+        modified_item_ids: set[int] = set()
+        for p in plan_items:
+            iid = p["itemID"]
+            target_cid = sub_ids[(p["domain_group"], p["sub_domain"])]
+
+            if reorganize_all or p["action"] == "reassign":
+                cur_cids = {
+                    r[0]
+                    for r in db.execute(
+                        "SELECT collectionID FROM collectionItems WHERE itemID=?", (iid,)
+                    )
+                }
+                if cur_cids != {target_cid}:
+                    db.execute("DELETE FROM collectionItems WHERE itemID=?", (iid,))
+                    db.execute(
+                        "INSERT INTO collectionItems (collectionID, itemID, orderIndex) VALUES (?, ?, 0)",
+                        (target_cid, iid),
+                    )
+                    modified_item_ids.add(iid)
+
+            for tname in p["projects"]:
+                tid = tag_id_map[tname]
+                exists = db.execute(
+                    "SELECT 1 FROM itemTags WHERE itemID=? AND tagID=?", (iid, tid)
+                ).fetchone()
+                if not exists:
+                    db.execute(
+                        "INSERT INTO itemTags (itemID, tagID, type) VALUES (?, ?, 0)",
+                        (iid, tid),
+                    )
+                    modified_item_ids.add(iid)
+
+        # Update timestamps & synced=0 for touched items (NEVER touch items.key)
+        if modified_item_ids:
+            db.executemany(
+                "UPDATE items SET dateModified=?, clientDateModified=?, synced=0 WHERE itemID=?",
+                [(ts, ts, iid) for iid in modified_item_ids],
+            )
+
+        # Mark kept collections as unsynced if newly touched
+        if keep_collection_ids:
+            db.executemany(
+                "UPDATE collections SET clientDateModified=?, synced=0 WHERE collectionID=?",
+                [(ts, cid) for cid in keep_collection_ids],
+            )
+
+        # 4. Remove emptied legacy collections (deepest first)
+        removed_collections: list[str] = []
+        if reorganize_all:
+            all_cols = [
+                dict(r)
+                for r in db.execute(
+                    "SELECT collectionID, collectionName, parentCollectionID FROM collections WHERE libraryID=?",
+                    (library_id,),
+                )
+            ]
+            by_id = {c["collectionID"]: c for c in all_cols}
+
+            def depth(cid: int) -> int:
+                d = 0
+                cur = cid
+                seen = set()
+                while cur in by_id and by_id[cur]["parentCollectionID"] and cur not in seen:
+                    seen.add(cur)
+                    cur = by_id[cur]["parentCollectionID"]
+                    d += 1
+                return d
+
+            legacy_cols = [c for c in all_cols if c["collectionID"] not in keep_collection_ids]
+            legacy_cols.sort(key=lambda c: -depth(c["collectionID"]))
+            for c in legacy_cols:
+                cid = c["collectionID"]
+                has_items = db.execute(
+                    """SELECT 1 FROM collectionItems
+                       WHERE collectionID=?
+                         AND itemID NOT IN (SELECT itemID FROM deletedItems)
+                       LIMIT 1""",
+                    (cid,),
+                ).fetchone()
+                if has_items:
+                    raise RuntimeError(f"旧集合 {c['collectionName']} (id={cid}) 仍含条目，中止删除")
+                db.execute("DELETE FROM collections WHERE collectionID=?", (cid,))
+                removed_collections.append(c["collectionName"])
+
+        db.commit()
+
+        # 5. Post-commit integrity & foreign key checks
+        integrity = db.execute("PRAGMA integrity_check").fetchall()
+        integrity_vals = [r[0] for r in integrity]
+        if integrity_vals != ["ok"]:
+            raise RuntimeError(f"PRAGMA integrity_check 失败: {integrity_vals}")
+
+        fk_errors = [dict(r) for r in db.execute("PRAGMA foreign_key_check").fetchall()]
+        if fk_errors:
+            raise RuntimeError(f"PRAGMA foreign_key_check 发现外键异常: {fk_errors[:5]}")
+
+        return {
+            "backup_path": str(backup_path),
+            "modified_items": len(modified_item_ids),
+            "removed_collections_count": len(removed_collections),
+            "integrity_check": "ok",
+            "foreign_key_check": "ok",
+        }
+    except BaseException:
+        if db.in_transaction:
+            db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+def run_zotero_domains(
+    k,
+    apply: bool = False,
+    reorganize_all: bool = False,
+    overrides=None,
+    preview_limit: int = 20,
+) -> dict:
+    """Plan or apply Zotero Domain reorganization.
+
+    Returns a JSON-serializable summary dict.
+    """
+    zotero_dir, library_id, home_dir = _resolve_zotero_source(k)
+    taxonomy = _load_taxonomy(home_dir / "domain_taxonomy.json")
+    override_map = _load_overrides(overrides)
+
+    with _readonly_zotero_snapshot(zotero_dir, home_dir) as db:
+        col_info, items = _read_zotero_state(db, library_id)
+
+    plan_items = classify_items(
+        items,
+        taxonomy,
+        reorganize_all=reorganize_all,
+        overrides=override_map,
+    )
+
+    # Summarize counts per Domain group & sub-domain (preserving taxonomy order)
+    domain_counts: dict[str, dict] = {}
+    for grp in taxonomy["groups"]:
+        g_name = grp["name"]
+        subs = {sub["name"]: 0 for sub in grp["subdomains"]}
+        domain_counts[g_name] = {"total": 0, "subs": subs}
+
+    project_tag_counts: dict[str, int] = defaultdict(int)
+    reassigned = []
+    low_confidence = []
+
+    for p in plan_items:
+        g_name = p["domain_group"]
+        s_name = p["sub_domain"]
+        domain_counts[g_name]["total"] += 1
+        domain_counts[g_name]["subs"][s_name] += 1
+        for pt in p["projects"]:
+            project_tag_counts[pt] += 1
+        if p["action"] == "reassign":
+            reassigned.append(p)
+        if p["low_confidence"]:
+            low_confidence.append(
+                {
+                    "key": p["key"],
+                    "title": p["title"],
+                    "domain": p["domain"],
+                    "score": p["score"],
+                    "reason": p["reason"],
+                    "old_collections": p["old_collections"],
+                }
+            )
+
+    existing_paths = {c["path"] for c in col_info["all"]}
+    needed_paths = set()
+    for grp in taxonomy["groups"]:
+        g_name = grp["name"]
+        if domain_counts[g_name]["total"] > 0:
+            needed_paths.add(g_name)
+        for sub in grp["subdomains"]:
+            s_name = sub["name"]
+            if domain_counts[g_name]["subs"][s_name] > 0:
+                needed_paths.add(f"{g_name} / {s_name}")
+
+    collections_to_create = sorted(needed_paths - existing_paths)
+    collections_to_remove = (
+        sorted(existing_paths - needed_paths) if reorganize_all else []
+    )
+
+    sample_reassignments = [
+        {
+            "key": p["key"],
+            "title": p["title"],
+            "from": p["old_collections"],
+            "to": p["domain"],
+            "projects": p["projects"],
+            "score": p["score"],
+            "reason": p["reason"],
+        }
+        for p in reassigned[: max(0, int(preview_limit))]
+    ]
+
+    result = {
+        "mode": "apply" if apply else "plan",
+        "reorganize_all": bool(reorganize_all),
+        "zotero_db": str(zotero_dir / "zotero.sqlite"),
+        "backup_path": None,
+        "total_items": len(plan_items),
+        "processed_items": len(reassigned),
+        "unchanged_items": len(plan_items) - len(reassigned),
+        "unfiled_after": sum(1 for p in plan_items if not p["domain"]),
+        "domain_counts": domain_counts,
+        "project_tag_counts": dict(sorted(project_tag_counts.items())),
+        "collections_to_create": collections_to_create,
+        "collections_to_remove": collections_to_remove,
+        "sample_reassignments": sample_reassignments,
+        "low_confidence": low_confidence,
+        "errors": [],
+    }
+
+    if apply:
+        apply_info = _apply_plan(
+            zotero_dir,
+            library_id,
+            home_dir,
+            taxonomy,
+            plan_items,
+            reorganize_all=reorganize_all,
+        )
+        result["backup_path"] = apply_info["backup_path"]
+        result["apply_summary"] = apply_info
+
+    return result
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Zotero Domain 分类与重组引擎")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--plan", action="store_true", help="只读预览分类计划（默认）")
+    mode.add_argument("--apply", action="store_true", help="执行迁移（先备份并校验 Zotero 未运行）")
+    parser.add_argument(
+        "--reorganize-all",
+        action="store_true",
+        help="全量重组所有条目并清理旧集合（默认仅处理未归类或非标准集合条目）",
+    )
+    parser.add_argument("--overrides", help="可选 JSON 覆盖文件路径")
+    parser.add_argument("--preview-limit", type=int, default=20, help="预览变更条数上限")
+    args = parser.parse_args(argv)
+
+    res = run_zotero_domains(
+        None,
+        apply=bool(args.apply),
+        reorganize_all=bool(args.reorganize_all),
+        overrides=args.overrides,
+        preview_limit=args.preview_limit,
+    )
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -43,6 +43,21 @@ def visibility(opt):
         tests.append("availability!='stub'")
     if not opt.get("cold", True):
         tests.append("temp!='cold'")
+    if opt.get("domain"):
+        tests.append(
+            "uid IN (SELECT uid FROM nodes WHERE json_extract(extra,'$.domain')=? OR EXISTS (SELECT 1 FROM json_each(coalesce(json_extract(extra,'$.domains'),'[]')) WHERE value=?))"
+        )
+        args.extend([opt["domain"], opt["domain"]])
+    elif opt.get("domain_group"):
+        tests.append(
+            "uid IN (SELECT uid FROM nodes WHERE json_extract(extra,'$.domain_group')=?)"
+        )
+        args.append(opt["domain_group"])
+    if opt.get("project"):
+        tests.append(
+            "uid IN (SELECT uid FROM nodes WHERE EXISTS (SELECT 1 FROM json_each(coalesce(json_extract(extra,'$.projects'),'[]')) WHERE value=?))"
+        )
+        args.append(opt["project"])
     return " AND ".join(tests), args
 
 
@@ -74,6 +89,47 @@ class Graph:
                                               coalesce(sum(degree),0) FROM web_rank""").fetchone()
         )
         return dict(nodes=nodes, edges=degree // 2, stubs=stubs)
+
+    def domains(self, opt=None):
+        where, args = visibility(opt or {})
+        rows = self.db.execute(
+            f"""SELECT json_extract(n.extra,'$.domain_group') AS dg,
+                       json_extract(n.extra,'$.domain') AS d,
+                       json_extract(n.extra,'$.projects') AS projs
+                FROM nodes n JOIN web_rank w USING(uid)
+                WHERE {where} AND w.record=1""",
+            args,
+        )
+        groups = {}
+        projects = defaultdict(int)
+        total = 0
+        for dg, d, projs_raw in rows:
+            total += 1
+            if dg:
+                g = groups.setdefault(dg, {"name": dg, "count": 0, "subs": defaultdict(int)})
+                g["count"] += 1
+                if d and d != dg:
+                    g["subs"][d] += 1
+            if projs_raw:
+                try:
+                    for p in json.loads(projs_raw):
+                        if p:
+                            projects[p] += 1
+                except Exception:
+                    pass
+        out_groups = []
+        for name in sorted(groups):
+            g = groups[name]
+            subs = [
+                {"name": sub, "label": sub.split(" / ", 1)[-1], "count": cnt}
+                for sub, cnt in sorted(g["subs"].items(), key=lambda kv: (-kv[1], kv[0]))
+            ]
+            out_groups.append({"name": name, "count": g["count"], "subs": subs})
+        out_projects = [
+            {"name": p, "count": cnt}
+            for p, cnt in sorted(projects.items(), key=lambda kv: (-kv[1], kv[0]))
+        ]
+        return {"total": total, "groups": out_groups, "projects": out_projects}
 
     def serialize(self, ids):
         if not ids:
@@ -145,6 +201,14 @@ class Graph:
                 node["pdfs"] = len(extra["pdfs"])
                 node["authors"] = extra.get("authors", [])[:5]
                 node["journal"] = extra.get("journal")
+                if extra.get("domain_group"):
+                    node["domain_group"] = extra["domain_group"]
+                if extra.get("domain"):
+                    node["domain"] = extra["domain"]
+                if extra.get("domains"):
+                    node["domains"] = extra["domains"]
+                if extra.get("projects"):
+                    node["projects"] = extra["projects"]
             if r["pdf_start"]:
                 node.update(p=r["pdf_start"], end=r["pdf_end"])
             if r["page_offset"] is not None:
@@ -257,7 +321,11 @@ class Graph:
                 group(u, rels, 7)
                 keep[u] = 0
         if len(keep) < 8:
-            keep.update(dict.fromkeys(self.ids(where + " AND kind!='section'", args, 24), 0))
+            keep.update(
+                dict.fromkeys(
+                    self.ids(where + " AND kind!='section'", args, min(limit, 120)), 0
+                )
+            )
         return dict(list(keep.items())[:limit])
 
     def project(self, opt):

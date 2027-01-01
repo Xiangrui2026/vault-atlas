@@ -12,6 +12,7 @@ function row(i, subtitle, fn = () => focusNode(i), tag = true) {
         [
           src(i),
           label(i),
+          n.domain ? n.domain.split(' / ').slice(-1)[0] : n.domain_group || '',
           n.b !== undefined ? N[n.b].t : '',
           n.p ? 'PDF ' + n.p : '',
           n.year,
@@ -71,12 +72,55 @@ async function detail(i) {
   top.append(el('i', 'swatch'), src(i) + '  /  ' + label(i));
   box.append(close, top, el('h2', '', n.t));
   if (n.b !== undefined) box.append(button('action', '↗ ' + book.t, () => focusNode(n.b)));
+  const domPaths = n.domains?.length
+    ? n.domains
+    : n.domain
+      ? [n.domain]
+      : n.domain_group
+        ? [n.domain_group]
+        : [];
+  const projTags = n.projects || [];
+  if (domPaths.length || projTags.length) {
+    const badges = el('div', 'domainBadges');
+    for (const dp of domPaths) {
+      const grp = dp.split(' / ')[0];
+      const b = button('domainBadge', '', () => {
+        state.domainGroup = grp;
+        state.domain = dp.includes(' / ') ? dp : null;
+        state.sources.add('zotero');
+        state.page = 0;
+        refresh();
+      });
+      b.style.setProperty('--color', domainColor(grp));
+      b.title = '按此研究领域筛选';
+      b.append(el('i', 'dot'), el('span', '', dp));
+      badges.append(b);
+    }
+    for (const pt of projTags) {
+      const pb = button('projectBadge', pt, () => {
+        state.project = pt;
+        state.sources.add('zotero');
+        state.page = 0;
+        refresh();
+      });
+      pb.title = '按此项目标签筛选';
+      badges.append(pb);
+    }
+    box.append(badges);
+  }
+  const hiddenTags = new Set([
+    ...domPaths,
+    n.domain_group || '',
+    n.domain || '',
+    ...projTags,
+    ...projTags.map((p) => '#' + p),
+  ]);
   const tags = el('div', 'line');
   for (const x of [
     temperatures[n.c],
     n.h ? n.h + ' 次阅读' : '',
     n.pin ? '已置顶' : '',
-    ...(n.tags || []),
+    ...(n.tags || []).filter((t) => !hiddenTags.has(t)),
   ].filter(Boolean))
     tags.append(el('span', 'pill', x));
   if (n.gap)
@@ -348,6 +392,18 @@ async function catalog() {
         state.catalogQuery = '';
         state.page = 0;
         catalog();
+      }),
+    );
+  }
+  if (state.domain || state.domainGroup || state.project) {
+    const labelText = [state.domain || state.domainGroup, state.project].filter(Boolean).join(' · ');
+    box.append(
+      button('action', '领域：' + labelText + ' ×', () => {
+        state.domain = null;
+        state.domainGroup = null;
+        state.project = null;
+        state.page = 0;
+        refresh();
       }),
     );
   }
