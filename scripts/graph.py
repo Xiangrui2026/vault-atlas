@@ -497,7 +497,117 @@ class Graph:
                     FROM edges WHERE src_id IN ({marks(chosen)}) AND dst_id IN ({marks(chosen)})
                     AND rel IN ({marks(rels)}) ORDER BY src_id,dst_id,rel,evidence_page"""
             edges = [list(r) for r in self.db.execute(sql, [*chosen, *chosen, *rels])]
+        if self.web and chosen:
+            chosen, edges = self._collapse_pages(
+                chosen, edges, where, args, rels, set(opt.get("focus") or [])
+            )
         return dict(nodes=self.serialize(list(chosen)), ids=list(chosen), edges=edges, depth=chosen)
+
+    def _collapse_pages(self, chosen, edges, where, args, rels, focus_seeds):
+        """In web views, collapse intermediate page nodes (`pg=1`) that already have
+        visible child concept/theorem items so the canvas renders `Section -> Item`
+        cleanly while keeping `page_cache` and underlying storage intact."""
+        page_rows = list(
+            self.db.execute(
+                f"""SELECT w.uid, n.book_uid, n.pdf_start
+                    FROM web_rank w JOIN nodes n USING(uid)
+                    WHERE w.pg=1 AND w.uid IN ({marks(chosen)})""",
+                list(chosen),
+            )
+        )
+        page_meta = {u: (b, p) for u, b, p in page_rows if u not in focus_seeds}
+        if not page_meta:
+            return chosen, edges
+
+        child_rows = list(
+            self.db.execute(
+                f"""SELECT e.src_id, e.dst_id, e.evidence_page, e.status, e.weight
+                    FROM edges e JOIN web_rank w ON w.uid=e.dst_id
+                    WHERE e.rel='contains' AND NOT w.pg
+                      AND e.src_id IN ({marks(page_meta)}) AND ({where})""",
+                [*page_meta, *args],
+            )
+        )
+        children_by_page = defaultdict(list)
+        for src, dst, ev_page, st, wt in child_rows:
+            children_by_page[src].append((dst, ev_page, st, wt))
+        if not children_by_page:
+            return chosen, edges
+
+        parent_by_page = {}
+        for a, b, rel, *_ in edges:
+            if (
+                rel == "contains"
+                and b in children_by_page
+                and a in chosen
+                and a not in page_meta
+                and b not in parent_by_page
+            ):
+                parent_by_page[b] = a
+        for pg in children_by_page:
+            if pg not in parent_by_page:
+                book_uid = page_meta[pg][0]
+                if book_uid and book_uid in chosen and book_uid not in page_meta:
+                    parent_by_page[pg] = book_uid
+
+        collapsed = {pg: parent_by_page[pg] for pg in children_by_page if pg in parent_by_page}
+        if not collapsed:
+            return chosen, edges
+
+        chosen = dict(chosen)
+        added_children = set()
+        for pg in collapsed:
+            pg_depth = chosen[pg]
+            for child_uid, *_ in children_by_page[pg]:
+                if child_uid not in chosen:
+                    chosen[child_uid] = pg_depth
+                    added_children.add(child_uid)
+        for pg in collapsed:
+            chosen.pop(pg, None)
+
+        new_edges = []
+        seen = set()
+
+        def add_edge(row):
+            a, b, rel, ev = row[0], row[1], row[2], row[3]
+            if a == b or a not in chosen or b not in chosen:
+                return
+            key = (a, b, rel, ev)
+            if key not in seen:
+                seen.add(key)
+                new_edges.append(row)
+
+        for row in edges:
+            a, b, rel = row[0], row[1], row[2]
+            if a in collapsed or b in collapsed:
+                if rel == "contains":
+                    continue
+                na = collapsed.get(a, a)
+                nb = collapsed.get(b, b)
+                add_edge([na, nb, *row[2:]])
+            else:
+                add_edge(row)
+
+        if "contains" in rels:
+            for pg, parent in collapsed.items():
+                pg_num = page_meta[pg][1]
+                for child_uid, ev_page, st, wt in children_by_page[pg]:
+                    add_edge([parent, child_uid, "contains", ev_page or pg_num, "", st, wt])
+
+        if added_children and rels:
+            extra_sql = f"""SELECT src_id,dst_id,rel,evidence_page,
+                    CASE WHEN rel='contains' THEN '' ELSE substr(context,1,400) END,status,weight
+                    FROM edges
+                    WHERE ((src_id IN ({marks(added_children)}) AND dst_id IN ({marks(chosen)}))
+                        OR (dst_id IN ({marks(added_children)}) AND src_id IN ({marks(chosen)})))
+                      AND rel IN ({marks(rels)})
+                    ORDER BY src_id,dst_id,rel,evidence_page"""
+            for r in self.db.execute(
+                extra_sql, [*added_children, *chosen, *added_children, *chosen, *rels]
+            ):
+                add_edge(list(r))
+
+        return chosen, new_edges
 
     def payload(self, **opts):
         result = self.project(opts)
