@@ -1174,6 +1174,95 @@ def apply_pending_overrides(k) -> dict:
     }
 
 
+def sync_zotero_domains_fast(k) -> dict:
+    """Fast (<1s) sync of Zotero collections (Domains) and proj/* tags into kb.sqlite."""
+    zotero_dir, library_id, home_dir = _resolve_zotero_source(k)
+    with _readonly_zotero_snapshot(zotero_dir, home_dir) as db:
+        _, items = _read_zotero_state(db, library_id)
+
+    changed = 0
+    checked = 0
+    for it in items:
+        item_key = it["key"]
+        uid = f"zotero:{item_key}"
+        row = k.db.execute(
+            "SELECT tags_json, extra FROM nodes WHERE uid=?", (uid,)
+        ).fetchone()
+        if not row:
+            continue
+        checked += 1
+        old_tags = json.loads(row["tags_json"] or "[]")
+        extra = json.loads(row["extra"] or "{}")
+
+        col_paths = sorted(it.get("collections") or [])
+        primary = col_paths[0] if col_paths else ""
+        domain_group = primary.split(" / ")[0] if primary else ""
+        projects = sorted(
+            {
+                t.lstrip("#").lower()
+                for t in (it.get("tags") or [])
+                if t.lstrip("#").lower().startswith("proj/")
+            }
+        )
+
+        if (
+            extra.get("domain_group", "") == domain_group
+            and extra.get("domain", "") == primary
+            and (extra.get("domains") or []) == col_paths
+            and (extra.get("projects") or []) == projects
+            and not extra.get("pending_zotero_override")
+        ):
+            continue
+
+        old_domains = set(extra.get("domains") or [])
+        if extra.get("domain"):
+            old_domains.add(extra["domain"])
+        if extra.get("domain_group"):
+            old_domains.add(extra["domain_group"])
+        old_projs = set(extra.get("projects") or [])
+
+        if domain_group:
+            extra["domain_group"] = domain_group
+        else:
+            extra.pop("domain_group", None)
+        if primary:
+            extra["domain"] = primary
+        else:
+            extra.pop("domain", None)
+        if col_paths:
+            extra["domains"] = col_paths
+        else:
+            extra.pop("domains", None)
+        if projects:
+            extra["projects"] = projects
+        else:
+            extra.pop("projects", None)
+        extra.pop("pending_zotero_override", None)
+
+        preserved = [
+            t
+            for t in old_tags
+            if t not in old_domains
+            and t not in old_projs
+            and not t.lstrip("#").lower().startswith("proj/")
+        ]
+        merged: list[str] = []
+        seen: set[str] = set()
+        for t in [*preserved, *( [domain_group] if domain_group else [] ), *col_paths, *projects]:
+            if t and t not in seen:
+                seen.add(t)
+                merged.append(t)
+
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        k.db.execute(
+            "UPDATE nodes SET tags_json=?, extra=?, updated_at=? WHERE uid=?",
+            (json.dumps(merged, ensure_ascii=False), json.dumps(extra, ensure_ascii=False), now, uid),
+        )
+        changed += 1
+
+    return {"checked": checked, "changed": changed}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Zotero Domain 分类与重组引擎")
     mode = parser.add_mutually_exclusive_group()

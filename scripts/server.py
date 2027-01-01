@@ -265,14 +265,10 @@ class Handler(BaseHTTPRequestHandler):
                 k = Store(readonly=False)
                 try:
                     if route == "zotero-sync":
-                        from inventory import sync
-                        from search import embed
-
-                        sync_res = sync(k, "zotero", False)
-                        if k.cfg.get("e5"):
-                            embed(k)
-                        k.check()
-                        k.flush()
+                        sync_res = zotero_domains.sync_zotero_domains_fast(k)
+                        if sync_res["changed"] > 0:
+                            k.check()
+                            k.flush()
                         g = Graph(k, web=True)
                         d = g.domains()
                         d["taxonomy"] = zotero_domains.get_taxonomy_options(k.home)
@@ -281,7 +277,7 @@ class Handler(BaseHTTPRequestHandler):
                         )
                         result = dict(
                             synced=True,
-                            changes=sync_res.get("changes", {}),
+                            changes={"changed": sync_res["changed"], "checked": sync_res["checked"]},
                             domains=d,
                             stats=g.stats(),
                         )
