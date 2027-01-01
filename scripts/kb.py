@@ -72,6 +72,13 @@ def options():
     p.add_argument("--dry-run", action="store_true")
     sub.add_parser("mineru-status")
     sub.add_parser("paper-cards")
+    p = sub.add_parser("lint")
+    p.add_argument("path", nargs="?", help="可选：单篇笔记或目录路径，省略则巡检主库核心笔记")
+    p.add_argument("--limit", type=int, default=100)
+    p = sub.add_parser("rename-link")
+    p.add_argument("old_target")
+    p.add_argument("new_target")
+    p.add_argument("--apply", action="store_true", help="写入磁盘并同步 main 图谱（默认只读预演）")
     for cmd in ("show", "citations"):
         p = sub.add_parser(cmd)
         p.add_argument("uid")
@@ -307,6 +314,18 @@ def run(k, a):
         import paper_cards
 
         return paper_cards.sync_paper_cards(k)
+    if cmd == "lint":
+        import note_tools
+
+        return note_tools.lint_notes(k, a.path, a.limit)
+    if cmd == "rename-link":
+        import note_tools
+
+        res = note_tools.rename_wikilink(k, a.old_target, a.new_target, apply=a.apply)
+        if a.apply and res["affected_files"] > 0:
+            res["main_sync"] = sync(k, "main", False)
+            archive(k)
+        return res
     if cmd == "mineru-status":
         import mineru
 
@@ -518,6 +537,7 @@ def main():
         readonly = a.cmd in (
             "status",
             "mineru-status",
+            "lint",
             "show",
             "search",
             "search-titles",
@@ -525,7 +545,7 @@ def main():
             "ego",
             "verify",
         ) or (
-            a.cmd in ("oa-sync", "oa-bibliography", "toc-pack", "zotero-domains") and not a.apply
+            a.cmd in ("oa-sync", "oa-bibliography", "toc-pack", "zotero-domains", "rename-link") and not a.apply
         ) or (
             a.cmd in ("mineru", "maintain") and a.dry_run
         )
