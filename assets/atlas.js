@@ -227,6 +227,11 @@ let shown = [],
   lastFocus = null;
 let panorama = null;
 async function project() {
+  if (
+    (state.mode === 'study' && state.view === 'papers') ||
+    (state.mode === 'research' && state.view === 'overview')
+  )
+    state.view = 'trunk';
   const view = state.view;
   hover = null;
   $('counter').textContent = '读取中…';
@@ -252,20 +257,36 @@ async function project() {
   }
   const ids = new Set(shown);
   $('empty').hidden = !!(pano ? result.total : shown.length);
+  const viewPrefix =
+    state.view === 'papers'
+      ? '引用网络 · 仅显示存在互引关系的 ' +
+        fmt(shown.length) +
+        ' 篇论文 · ' +
+        fmt(edges.length) +
+        ' 条引用（查看全部请切回核心脉络或资料索引）'
+      : state.view === 'ego' || state.view === 'focus'
+        ? '关联展开（' +
+          state.radius +
+          ' 跳）· ' +
+          fmt(shown.length) +
+          ' 个节点 · ' +
+          fmt(edges.length) +
+          ' 条关系'
+        : '核心脉络 · ' + fmt(shown.length) + ' 个节点 · ' + fmt(edges.length) + ' 条关系';
   $('counter').textContent = pano
-    ? '全景 · ' + fmt(result.total) + ' 个节点  ·  点击分区展开'
-    : '当前 ' +
-      fmt(shown.length) +
-      ' 个节点  ·  ' +
-      fmt(edges.length) +
-      ' 条关系' +
-      (shown.length >= state.limit ? '  ·  已达上限' : '');
-  $('hops').hidden = state.view === 'overview';
-  for (const b of $('views').children)
+    ? '全库分布 · ' + fmt(result.total) + ' 个节点  ·  点击分区展开'
+    : viewPrefix + (shown.length >= state.limit ? '  ·  已达上限' : '');
+  $('hops').hidden = !['ego', 'focus'].includes(state.view);
+  for (const b of $('views').children) {
+    const v = b.dataset.view;
+    b.hidden =
+      (state.mode === 'study' && v === 'papers') ||
+      (state.mode === 'research' && v === 'overview');
     b.classList.toggle(
       'active',
-      b.dataset.view === state.view || (state.view === 'focus' && b.dataset.view === 'ego'),
+      v === state.view || (state.view === 'focus' && v === 'ego'),
     );
+  }
   for (const b of $('hops').children)
     b.classList.toggle('active', +b.dataset.radius === state.radius);
   $('back').hidden = !historyStack.length;
