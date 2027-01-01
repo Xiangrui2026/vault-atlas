@@ -145,35 +145,39 @@ def visibility(opt):
             or_parts = []
             if spec["note_tags"]:
                 or_parts.append(
-                    f"EXISTS (SELECT 1 FROM json_each(coalesce(n.tags_json,'[]')) WHERE value IN ({marks(spec['note_tags'])}))"
+                    f"(n.node_type='note' AND EXISTS (SELECT 1 FROM json_each(coalesce(n.tags_json,'[]')) WHERE value IN ({marks(spec['note_tags'])})))"
                 )
                 args.extend(spec["note_tags"])
             for pref in spec["folder_prefixes"]:
                 like_pat = pref + "%"
-                or_parts.append("lower(replace(coalesce(n.path,''),'\\','/')) LIKE ?")
+                or_parts.append("(n.path IS NOT NULL AND lower(replace(n.path,'\\','/')) LIKE ?)")
                 args.append(like_pat)
                 or_parts.append(
-                    "n.book_uid IN (SELECT b.uid FROM nodes b WHERE lower(replace(coalesce(b.path,''),'\\','/')) LIKE ?)"
+                    "(n.book_uid IS NOT NULL AND EXISTS (SELECT 1 FROM nodes b WHERE b.uid=n.book_uid AND b.path IS NOT NULL AND lower(replace(b.path,'\\','/')) LIKE ?))"
                 )
                 args.append(like_pat)
             if or_parts:
-                tests.append(f"uid IN (SELECT n.uid FROM nodes n WHERE {' OR '.join(or_parts)})")
+                tests.append(
+                    f"EXISTS (SELECT 1 FROM nodes n WHERE n.uid=web_rank.uid AND ({' OR '.join(or_parts)}))"
+                )
         else:
             all_primary_tags = [t for d in DISCIPLINE_SPECS[:-1] for t in d["note_tags"]]
             all_primary_prefs = [p for d in DISCIPLINE_SPECS[:-1] for p in d["folder_prefixes"]]
             excl = [
-                f"EXISTS (SELECT 1 FROM json_each(coalesce(n.tags_json,'[]')) WHERE value IN ({marks(all_primary_tags)}))"
+                f"(n.node_type='note' AND EXISTS (SELECT 1 FROM json_each(coalesce(n.tags_json,'[]')) WHERE value IN ({marks(all_primary_tags)})))"
             ]
             args.extend(all_primary_tags)
             for pref in all_primary_prefs:
                 like_pat = pref + "%"
-                excl.append("lower(replace(coalesce(n.path,''),'\\','/')) LIKE ?")
+                excl.append("(n.path IS NOT NULL AND lower(replace(n.path,'\\','/')) LIKE ?)")
                 args.append(like_pat)
                 excl.append(
-                    "n.book_uid IN (SELECT b.uid FROM nodes b WHERE lower(replace(coalesce(b.path,''),'\\','/')) LIKE ?)"
+                    "(n.book_uid IS NOT NULL AND EXISTS (SELECT 1 FROM nodes b WHERE b.uid=n.book_uid AND b.path IS NOT NULL AND lower(replace(b.path,'\\','/')) LIKE ?))"
                 )
                 args.append(like_pat)
-            tests.append(f"uid IN (SELECT n.uid FROM nodes n WHERE NOT ({' OR '.join(excl)}))")
+            tests.append(
+                f"EXISTS (SELECT 1 FROM nodes n WHERE n.uid=web_rank.uid AND NOT ({' OR '.join(excl)}))"
+            )
     return " AND ".join(tests), args
 
 
