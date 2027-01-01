@@ -297,12 +297,16 @@ function refresh() {
   cancel('view');
   layers();
   if (state.tab === 'map') project();
+  else if (state.tab === 'studyBoard') renderStudyBoard();
   else if (state.tab === 'board') renderDomainBoard();
   else if (state.tab === 'list') catalog();
   else analysis();
 }
 function updateNavActive() {
-  $('studyTab').classList.toggle('active', state.tab === 'map' && state.mode === 'study');
+  $('studyTab').classList.toggle(
+    'active',
+    (state.tab === 'map' || state.tab === 'studyBoard') && state.mode === 'study',
+  );
   $('researchTab').classList.toggle(
     'active',
     state.tab === 'board' || (state.tab === 'map' && state.mode === 'research'),
@@ -321,6 +325,7 @@ function tab(id) {
   state.page = 0;
   for (const [key, body] of [
     ['map', 'map'],
+    ['studyBoard', 'studyBoard'],
     ['board', 'domainBoard'],
     ['list', 'catalog'],
     ['gap', 'analysis'],
@@ -332,6 +337,175 @@ function tab(id) {
   $('side').classList.remove('visible');
   closeDetail(false);
   refresh();
+}
+let studyOverviewCache = null;
+function openStudyDrawerList(title, subtitle, items, accentColor) {
+  const box = $('detail');
+  box.hidden = false;
+  box.replaceChildren();
+  box.scrollTop = 0;
+  const close = button('close', '×', () => closeDetail(false));
+  close.setAttribute('aria-label', '关闭列表');
+  const top = el('div', 'eyebrow');
+  top.style.setProperty('--color', accentColor || '#65a9ff');
+  top.append(el('i', 'swatch'), subtitle);
+  box.append(close, top, el('h2', '', title));
+  if (!items.length) {
+    box.append(el('p', '', '当前分组暂无条目。'));
+    return;
+  }
+  const list = el('div', 'shelfDrawerList');
+  for (const it of items) {
+    const btn = button('shelfRow', '', () => {
+      state.mode = 'study';
+      state.sources.add(it.source_id || 'main');
+      state.view = 'ego';
+      state.anchors = [it.uid];
+      tab('map');
+      setTimeout(() => detail(it.uid), 120);
+    });
+    const metaParts = [];
+    if (it.hot_pages) metaParts.push('热层 ' + it.hot_pages + ' 页');
+    else if (it.read_pages) metaParts.push('已读 ' + it.read_pages + ' 页');
+    btn.append(
+      el('strong', '', it.title),
+      metaParts.length ? el('span', 'shelfReadBadge', metaParts.join(' · ')) : '',
+    );
+    list.append(btn);
+  }
+  box.append(list);
+}
+async function renderStudyBoard() {
+  const host = $('studyBoard');
+  if (!studyOverviewCache) {
+    host.replaceChildren(el('div', 'studyLoading', '正在整理学科与书架总览…'));
+    studyOverviewCache = await api('study-overview', {}, 'study-overview');
+    if (!studyOverviewCache || state.tab !== 'studyBoard') return;
+  }
+  const ov = studyOverviewCache;
+  host.replaceChildren();
+  const wrap = el('div', 'boardWrap');
+  const head = el('div', 'boardHead');
+  const left = el('div', 'boardTitle');
+  left.append(
+    el('h1', '', '学科与书架总览'),
+    el(
+      'p',
+      'boardSub',
+      '按真实学科与书架文件夹浏览基础学习笔记与教材讲义 · 主库笔记 ' +
+        fmt(ov.total_notes) +
+        ' 篇 · 教材与讲义 ' +
+        fmt(ov.total_books) +
+        ' 份 · 已精读 ' +
+        fmt(ov.total_read_pages) +
+        ' 页',
+    ),
+  );
+  const actions = el('div', 'boardActions');
+  actions.append(
+    button('action primary', '← 返回核心脉络图谱', () => {
+      state.view = 'trunk';
+      tab('map');
+    }),
+    button('action', '刷新统计', async () => {
+      studyOverviewCache = null;
+      renderStudyBoard();
+    }),
+  );
+  head.append(left, actions);
+  wrap.append(head);
+
+  const grid = el('div', 'domainGrid');
+  for (const d of ov.disciplines || []) {
+    const card = el('article', 'domainCard' + (d.key === 'other' ? ' muted' : ''));
+    card.style.setProperty('--color', d.color);
+    const ch = el('div', 'domainCardHead');
+    ch.append(el('i', 'cardBar'), el('h3', '', d.label));
+    const stats = el('div', 'domainCardStats');
+    stats.append(
+      el('span', 'statPill', fmt(d.notes_count) + ' 篇笔记'),
+      el('span', 'statPill', fmt(d.books_count) + ' 本书/讲义'),
+    );
+    if (d.read_pages > 0)
+      stats.append(
+        el(
+          'span',
+          'statPill linked',
+          '已读 ' + fmt(d.read_pages) + ' 页' + (d.hot_pages ? '（热 ' + d.hot_pages + '）' : ''),
+        ),
+      );
+    ch.append(stats);
+    card.append(ch);
+
+    if (d.shelves && d.shelves.length) {
+      const shWrap = el('div', 'cardSubs');
+      for (const sh of d.shelves.slice(0, 10)) {
+        const sb = button('subPill' + (sh.read_pages ? ' hasRead' : ''), '', () => {
+          openStudyDrawerList(
+            sh.label,
+            d.label + ' · ' + sh.source_tag + '（' + fmt(sh.count) + ' 份）',
+            sh.items,
+            d.color,
+          );
+        });
+        sb.title = sh.source_tag + ' · ' + sh.label + (sh.read_pages ? '（已读 ' + sh.read_pages + ' 页）' : '');
+        sb.append(
+          el('span', '', sh.source_tag + ' · ' + sh.label),
+          el('small', '', fmt(sh.count)),
+        );
+        shWrap.append(sb);
+      }
+      card.append(shWrap);
+    }
+
+    if (d.recent_notes && d.recent_notes.length) {
+      const rList = el('div', 'cardRecent');
+      for (const rn of d.recent_notes.slice(0, 3)) {
+        const rb = button('recentLink', rn.title, () => {
+          state.mode = 'study';
+          state.sources.add('main');
+          state.view = 'ego';
+          state.anchors = [rn.uid];
+          tab('map');
+          setTimeout(() => detail(rn.uid), 120);
+        });
+        rb.title = '打开笔记关联图谱：' + rn.title;
+        rList.append(rb);
+      }
+      card.append(rList);
+    }
+
+    const foot = el('div', 'domainCardFoot');
+    if (d.notes_count > 0) {
+      foot.append(
+        button('action primary', '查看全部笔记 (' + fmt(d.notes_count) + ')', () => {
+          openStudyDrawerList(
+            d.label + ' · 主库笔记',
+            '共 ' + fmt(d.notes_count) + ' 篇（点击任意笔记进入关联展开图谱）',
+            d.all_notes.map((x) => ({ ...x, source_id: 'main' })),
+            d.color,
+          );
+        }),
+      );
+    }
+    if (d.books_count > 0) {
+      foot.append(
+        button('action', '浏览全部书单 (' + fmt(d.books_count) + ')', () => {
+          const allBooks = d.shelves.flatMap((sh) => sh.items);
+          openStudyDrawerList(
+            d.label + ' · 教材与讲义',
+            '共 ' + fmt(allBooks.length) + ' 份（已精读置顶）',
+            allBooks,
+            d.color,
+          );
+        }),
+      );
+    }
+    card.append(foot);
+    grid.append(card);
+  }
+  wrap.append(grid);
+  host.append(wrap);
 }
 function switchToStudy() {
   state.mode = 'study';
@@ -448,7 +622,11 @@ $('back').onclick = () => {
   }
 };
 $('backToBoard').onclick = switchToResearchBoard;
-for (const b of $('views').children) b.onclick = () => navigate(b.dataset.view);
+for (const b of $('views').children)
+  b.onclick = () => {
+    if (b.dataset.view === 'overview' && state.mode === 'study') tab('studyBoard');
+    else navigate(b.dataset.view);
+  };
 for (const b of $('hops').children)
   b.onclick = () => {
     state.radius = +b.dataset.radius;

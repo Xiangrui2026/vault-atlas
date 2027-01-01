@@ -551,6 +551,233 @@ class Graph:
         )
         return dict(groups=groups, total=sum(groups.values()))
 
+    def study_overview(self):
+        """Aggregate foundational study notes (main) and PDF bookshelves (icloud/lectures/books) by discipline."""
+        disciplines = [
+            {
+                "key": "chemistry",
+                "label": "化学 · Chemistry",
+                "color": "#55dfcc",
+                "note_tags": {
+                    "chemistry",
+                    "physical-chemistry",
+                    "structural-chemistry",
+                    "organic-chemistry",
+                    "inorganic-chemistry",
+                    "analytical-chemistry",
+                    "ChO",
+                },
+                "sub_tags": [
+                    "physical-chemistry",
+                    "inorganic-chemistry",
+                    "analytical-chemistry",
+                    "structural-chemistry",
+                    "organic-chemistry",
+                ],
+                "folder_prefixes": ("chem",),
+                "query": "化学",
+            },
+            {
+                "key": "math",
+                "label": "数学 · Mathematics",
+                "color": "#65a9ff",
+                "note_tags": {
+                    "math",
+                    "analysis",
+                    "calculus",
+                    "ODE",
+                    "algebra",
+                    "geometry",
+                    "primary-math",
+                    "estimate",
+                },
+                "sub_tags": ["analysis", "calculus", "ODE", "algebra", "geometry", "estimate"],
+                "folder_prefixes": ("math",),
+                "query": "数学",
+            },
+            {
+                "key": "physics",
+                "label": "物理 · Physics",
+                "color": "#ff92ad",
+                "note_tags": {"physics"},
+                "sub_tags": [],
+                "folder_prefixes": ("physics",),
+                "query": "物理",
+            },
+            {
+                "key": "cs_ai",
+                "label": "计算机与 AI · CS & AI",
+                "color": "#af98ff",
+                "note_tags": {"CS", "AI", "Git", "tool"},
+                "sub_tags": ["AI", "CS", "tool"],
+                "folder_prefixes": ("cs", "ai"),
+                "query": "AI",
+            },
+            {
+                "key": "other",
+                "label": "通识、思考与库内资料",
+                "color": "#e7c579",
+                "note_tags": {"thinking", "university", "education", "文化素养", "life"},
+                "sub_tags": ["university", "thinking", "education", "paper-reading"],
+                "folder_prefixes": (),
+                "query": "",
+            },
+        ]
+
+        # 1. Read page_cache counts per book_uid
+        read_by_book = dict(
+            self.db.execute(
+                "SELECT book_uid, count(*) FROM page_cache WHERE cache_status IN ('draft','mineru','verified') GROUP BY book_uid"
+            )
+        )
+        hot_by_book = dict(
+            self.db.execute(
+                "SELECT book_uid, count(*) FROM page_cache WHERE cache_status IN ('mineru','verified') GROUP BY book_uid"
+            )
+        )
+
+        # 2. Gather main:note records
+        notes = [
+            dict(r)
+            for r in self.db.execute(
+                "SELECT uid, title, tags_json, updated_at FROM nodes WHERE source_id='main' AND node_type='note' ORDER BY updated_at DESC, title"
+            )
+        ]
+        # 3. Gather PDF sources (icloud, lectures, books)
+        pdfs = [
+            dict(r)
+            for r in self.db.execute(
+                "SELECT uid, source_id, title, path FROM nodes WHERE source_id IN ('icloud','lectures','books') AND node_type='source' ORDER BY title"
+            )
+        ]
+
+        buckets = {}
+        for d in disciplines:
+            buckets[d["key"]] = {
+                "key": d["key"],
+                "label": d["label"],
+                "color": d["color"],
+                "query": d["query"],
+                "notes": [],
+                "sub_tag_counts": {},
+                "shelves": {},
+                "books_count": 0,
+                "read_pages": 0,
+                "hot_pages": 0,
+            }
+
+        # Assign each main note to its matching discipline(s) (primary first)
+        for n in notes:
+            tags = set(json.loads(n["tags_json"] or "[]"))
+            matched_keys = []
+            for d in disciplines[:-1]:
+                if tags & d["note_tags"]:
+                    matched_keys.append(d["key"])
+            if not matched_keys:
+                matched_keys = ["other"]
+            for dk in matched_keys:
+                b = buckets[dk]
+                b["notes"].append({"uid": n["uid"], "title": n["title"]})
+                spec = next(x for x in disciplines if x["key"] == dk)
+                for st in spec["sub_tags"]:
+                    if st in tags:
+                        b["sub_tag_counts"][st] = b["sub_tag_counts"].get(st, 0) + 1
+
+        # Assign each PDF book/lecture to its discipline + real folder shelf
+        src_labels = {"icloud": "教材", "lectures": "讲义", "books": "库内"}
+        for p in pdfs:
+            sid = p["source_id"]
+            parts = [seg for seg in (p["path"] or "").replace("\\", "/").split("/") if seg]
+            top = parts[0].lower() if len(parts) > 1 else ""
+            dk = "other"
+            for d in disciplines[:-1]:
+                if top in d["folder_prefixes"]:
+                    dk = d["key"]
+                    break
+            if len(parts) >= 3:
+                shelf_name = parts[1]
+                shelf_path = f"{parts[0]}/{parts[1]}"
+            elif len(parts) == 2:
+                shelf_name = parts[0]
+                shelf_path = parts[0]
+            else:
+                shelf_name = "根目录"
+                shelf_path = ""
+            shelf_key = f"{sid}:{shelf_path}"
+            b = buckets[dk]
+            rp = int(read_by_book.get(p["uid"], 0))
+            hp = int(hot_by_book.get(p["uid"], 0))
+            b["books_count"] += 1
+            b["read_pages"] += rp
+            b["hot_pages"] += hp
+            sh = b["shelves"].setdefault(
+                shelf_key,
+                {
+                    "key": shelf_key,
+                    "source_id": sid,
+                    "source_tag": src_labels.get(sid, sid),
+                    "label": shelf_name,
+                    "path": shelf_path,
+                    "count": 0,
+                    "read_pages": 0,
+                    "hot_pages": 0,
+                    "items": [],
+                },
+            )
+            sh["count"] += 1
+            sh["read_pages"] += rp
+            sh["hot_pages"] += hp
+            sh["items"].append(
+                {
+                    "uid": p["uid"],
+                    "title": p["title"],
+                    "source_id": sid,
+                    "read_pages": rp,
+                    "hot_pages": hp,
+                }
+            )
+
+        out = []
+        for d in disciplines:
+            b = buckets[d["key"]]
+            shelves_list = sorted(
+                b["shelves"].values(),
+                key=lambda s: (-s["read_pages"], -s["count"], s["label"]),
+            )
+            for sh in shelves_list:
+                sh["items"].sort(key=lambda x: (-x["read_pages"], x["title"].lower()))
+            sub_tags_list = [
+                {"tag": t, "count": c}
+                for t, c in sorted(b["sub_tag_counts"].items(), key=lambda kv: (-kv[1], kv[0]))
+            ]
+            out.append(
+                {
+                    "key": b["key"],
+                    "label": b["label"],
+                    "color": b["color"],
+                    "query": b["query"],
+                    "notes_count": len(b["notes"]),
+                    "recent_notes": b["notes"][:4],
+                    "all_notes": b["notes"],
+                    "sub_tags": sub_tags_list,
+                    "books_count": b["books_count"],
+                    "read_pages": b["read_pages"],
+                    "hot_pages": b["hot_pages"],
+                    "shelves": shelves_list,
+                }
+            )
+
+        shared_count = self.k.one(
+            "SELECT count(*) FROM nodes WHERE source_id='shared_vault' AND node_type='note'"
+        )[0]
+        return {
+            "total_notes": len(notes),
+            "total_books": len(pdfs),
+            "total_read_pages": sum(read_by_book.values()),
+            "shared_notes": shared_count,
+            "disciplines": out,
+        }
+
     def export(self, **opts):
         from viewer import launchpad
 

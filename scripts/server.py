@@ -160,6 +160,8 @@ def query(k, route, opt):
         return g.listing(opt, route)
     if route == "panorama":
         return g.panorama(opt)
+    if route == "study-overview":
+        return g.study_overview()
     raise KeyError(route)
 
 
