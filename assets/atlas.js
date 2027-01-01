@@ -51,7 +51,20 @@ async function api(route, body = {}, slot = route) {
 const data = await api('init');
 if (!data) throw new Error('无法连接知识库');
 const S = data.sources;
-const D = data.domains || { total: 0, groups: [], projects: [] };
+let D = data.domains || { total: 0, groups: [], projects: [] };
+let TAXONOMY = data.taxonomy || [];
+let pendingOverrides = data.pending_overrides_count || 0;
+function applyDomainPayload(payload) {
+  if (!payload) return;
+  D = payload;
+  if (Array.isArray(payload.taxonomy)) TAXONOMY = payload.taxonomy;
+  if (typeof payload.pending_overrides_count === 'number')
+    pendingOverrides = payload.pending_overrides_count;
+  (D.groups || []).forEach((g, idx) => {
+    if (!domainColors[g.name]) domainColors[g.name] = domainPalette[idx % domainPalette.length];
+  });
+  renderDomains();
+}
 data.focus = data.options.focus || [];
 const count = Object.fromEntries(Object.entries(S).map(([k, v]) => [k, v.count]));
 let adj = Object.create(null);
@@ -458,7 +471,55 @@ function renderDomains() {
     });
     pBox.append(pb);
   }
+  const applyBtn = $('applyOverrides');
+  if (applyBtn) {
+    applyBtn.hidden = !(pendingOverrides > 0);
+    if (pendingOverrides > 0) applyBtn.textContent = '应用暂存微调 (' + pendingOverrides + ')';
+  }
 }
+$('syncZotero').onclick = async () => {
+  const btn = $('syncZotero');
+  if (btn.disabled) return;
+  btn.disabled = true;
+  const orig = btn.textContent;
+  btn.textContent = '同步中…';
+  try {
+    const res = await api('zotero-sync', {}, 'zotero-sync');
+    if (res) {
+      applyDomainPayload(res.domains);
+      if (res.stats) {
+        $('numN').textContent = fmt(res.stats.nodes);
+        $('numE').textContent = fmt(res.stats.edges);
+      }
+      const ch = res.changes || {};
+      const delta = (ch.added || 0) + (ch.changed || 0) + (ch.moved || 0) + (ch.missing || 0);
+      notice(delta ? 'Zotero 领域已同步（变更 ' + delta + ' 项）' : 'Zotero 领域已是最新');
+      refresh();
+      if (state.selected) detail(state.selected);
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = orig;
+  }
+};
+$('applyOverrides').onclick = async () => {
+  const btn = $('applyOverrides');
+  if (btn.disabled) return;
+  btn.disabled = true;
+  btn.textContent = '应用中…';
+  try {
+    const res = await api('zotero-apply-overrides', {}, 'zotero-apply');
+    if (res) {
+      applyDomainPayload(res.domains);
+      notice(res.message || '已应用暂存微调');
+      refresh();
+      if (state.selected) detail(state.selected);
+    }
+  } finally {
+    btn.disabled = false;
+    renderDomains();
+  }
+};
 $('allDomains').onclick = $('domainChip').onclick = () => {
   state.domainGroup = null;
   state.domain = null;

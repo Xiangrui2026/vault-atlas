@@ -792,6 +792,388 @@ def run_zotero_domains(
     return result
 
 
+OVERRIDES_REL = ".private/domain_overrides.json"
+
+
+def get_taxonomy_options(home_dir: Path | None = None) -> list[dict]:
+    """Return ordered list of {name, subdomains: [str]} for UI dropdowns."""
+    base = Path(home_dir) if home_dir else Path(__file__).resolve().parent.parent
+    tax = _load_taxonomy(base / "domain_taxonomy.json")
+    return [
+        {
+            "name": g["name"],
+            "subdomains": [s["name"] for s in g.get("subdomains", [])],
+        }
+        for g in tax.get("groups", [])
+    ]
+
+
+def _overrides_file(home_dir: Path | None = None) -> Path:
+    base = Path(home_dir) if home_dir else Path(__file__).resolve().parent.parent
+    return base / OVERRIDES_REL
+
+
+def load_pending_overrides(home_dir: Path | None = None) -> dict[str, dict]:
+    p = _overrides_file(home_dir)
+    if not p.is_file():
+        return {}
+    try:
+        data = json.loads(p.read_text(encoding="utf-8-sig"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_pending_overrides(home_dir: Path | None, data: dict[str, dict]) -> None:
+    p = _overrides_file(home_dir)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    if not data:
+        if p.exists():
+            p.unlink()
+        return
+    p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def normalize_projects(raw) -> list[str]:
+    """Normalize project tag input (list or comma-separated str) into deduplicated proj/* tags."""
+    if raw is None:
+        return []
+    parts: list[str] = []
+    if isinstance(raw, str):
+        parts = [x.strip() for x in re.split(r"[,，;；\n]+", raw) if x.strip()]
+    elif isinstance(raw, list):
+        for x in raw:
+            if isinstance(x, str) and x.strip():
+                parts.append(x.strip())
+    out: list[str] = []
+    seen: set[str] = set()
+    for p in parts:
+        cleaned = p.lstrip("#").strip()
+        if not cleaned:
+            continue
+        if not cleaned.lower().startswith("proj/"):
+            cleaned = "proj/" + cleaned
+        low = cleaned.lower()
+        if low not in seen:
+            seen.add(low)
+            out.append(low)
+    return sorted(out)
+
+
+def _validate_domain_pair(taxonomy: dict, domain_group: str, sub_domain: str) -> tuple[str, str]:
+    for g in taxonomy.get("groups", []):
+        if g["name"] == domain_group:
+            for s in g.get("subdomains", []):
+                if s["name"] == sub_domain:
+                    return g["name"], s["name"]
+    raise ValueError(f"未知的 Domain 组合：{domain_group} / {sub_domain}")
+
+
+def _update_atlas_node_domain(
+    k, item_key: str, domain_group: str, sub_domain: str, projects: list[str], queued: bool = False
+) -> dict:
+    """Update a Zotero record node in kb.sqlite immediately so Atlas UI reflects edits."""
+    uid = item_key if item_key.startswith("zotero:") else f"zotero:{item_key}"
+    row = k.db.execute(
+        "SELECT title, tags_json, extra FROM nodes WHERE uid=?", (uid,)
+    ).fetchone()
+    if not row:
+        raise KeyError(uid)
+    title = row["title"] or ""
+    old_tags = json.loads(row["tags_json"] or "[]")
+    extra = json.loads(row["extra"] or "{}")
+
+    old_domains = set(extra.get("domains") or [])
+    if extra.get("domain"):
+        old_domains.add(extra["domain"])
+    if extra.get("domain_group"):
+        old_domains.add(extra["domain_group"])
+    old_projs = set(extra.get("projects") or [])
+
+    full_domain = f"{domain_group} / {sub_domain}"
+    extra["domain_group"] = domain_group
+    extra["domain"] = full_domain
+    extra["domains"] = [full_domain]
+    extra["projects"] = list(projects)
+    if queued:
+        extra["pending_zotero_override"] = True
+    else:
+        extra.pop("pending_zotero_override", None)
+
+    # Rebuild tags_json preserving non-domain, non-proj tags
+    preserved = [
+        t
+        for t in old_tags
+        if t not in old_domains
+        and t not in old_projs
+        and not t.lstrip("#").lower().startswith("proj/")
+    ]
+    merged: list[str] = []
+    seen: set[str] = set()
+    for t in [*preserved, domain_group, full_domain, *projects]:
+        if t and t not in seen:
+            seen.add(t)
+            merged.append(t)
+
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    k.db.execute(
+        "UPDATE nodes SET tags_json=?, extra=?, updated_at=? WHERE uid=?",
+        (json.dumps(merged, ensure_ascii=False), json.dumps(extra, ensure_ascii=False), now, uid),
+    )
+    return {"uid": uid, "title": title, "domain_group": domain_group, "domain": full_domain, "projects": projects}
+
+
+def _apply_item_edits_to_zotero(
+    zotero_dir: Path,
+    library_id: int,
+    home_dir: Path,
+    taxonomy: dict,
+    edits: dict[str, dict],
+) -> dict:
+    """Apply a dict of {item_key: {domain_group, sub_domain, projects}} to Zotero SQLite safely."""
+    if _is_zotero_running():
+        raise RuntimeError("请先关闭 Zotero 桌面端后再写入 Zotero 数据库。")
+
+    src_db = zotero_dir / "zotero.sqlite"
+    if not src_db.is_file():
+        raise FileNotFoundError(f"未找到 Zotero 数据库: {src_db}")
+
+    backup_path = _backup_zotero_db(zotero_dir, home_dir)
+    db = sqlite3.connect(str(src_db), timeout=10.0)
+    db.row_factory = sqlite3.Row
+    try:
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("BEGIN IMMEDIATE")
+
+        existing_keys = {
+            r["key"]
+            for r in db.execute("SELECT key FROM collections WHERE libraryID=?", (library_id,))
+        }
+        ts = _utc_now_str()
+
+        def ensure_collection(name: str, parent_id: int | None) -> int:
+            if parent_id is None:
+                row = db.execute(
+                    "SELECT collectionID FROM collections WHERE libraryID=? AND collectionName=? AND parentCollectionID IS NULL",
+                    (library_id, name),
+                ).fetchone()
+            else:
+                row = db.execute(
+                    "SELECT collectionID FROM collections WHERE libraryID=? AND collectionName=? AND parentCollectionID=?",
+                    (library_id, name, parent_id),
+                ).fetchone()
+            if row:
+                return int(row["collectionID"])
+            new_key = _gen_zotero_key(existing_keys)
+            existing_keys.add(new_key)
+            cur = db.execute(
+                """INSERT INTO collections
+                   (collectionName, parentCollectionID, clientDateModified, libraryID, key, version, synced)
+                   VALUES (?, ?, ?, ?, ?, 0, 0)""",
+                (name, parent_id, ts, library_id, new_key),
+            )
+            return int(cur.lastrowid)
+
+        def ensure_tag(tname: str) -> int:
+            row = db.execute("SELECT tagID FROM tags WHERE name=?", (tname,)).fetchone()
+            if row:
+                return int(row["tagID"])
+            cur = db.execute(
+                "INSERT INTO tags (name, nameNormalized) VALUES (?, ?)",
+                (tname, tname.lower()),
+            )
+            return int(cur.lastrowid)
+
+        applied_keys: list[str] = []
+        missing_keys: list[str] = []
+        touched_cids: set[int] = set()
+
+        for raw_key, spec in edits.items():
+            item_key = raw_key.split(":", 1)[1] if raw_key.startswith("zotero:") else raw_key
+            g_name, s_name = _validate_domain_pair(
+                taxonomy, spec["domain_group"], spec["sub_domain"]
+            )
+            projects = normalize_projects(spec.get("projects", []))
+
+            irow = db.execute(
+                """SELECT itemID FROM items
+                   WHERE libraryID=? AND key=?
+                     AND itemID NOT IN (SELECT itemID FROM deletedItems)""",
+                (library_id, item_key),
+            ).fetchone()
+            if not irow:
+                missing_keys.append(item_key)
+                continue
+            iid = int(irow["itemID"])
+
+            gid = ensure_collection(g_name, None)
+            sid = ensure_collection(s_name, gid)
+            touched_cids.update((gid, sid))
+
+            # Move item to the single target Domain collection
+            db.execute("DELETE FROM collectionItems WHERE itemID=?", (iid,))
+            db.execute(
+                "INSERT INTO collectionItems (collectionID, itemID, orderIndex) VALUES (?, ?, 0)",
+                (sid, iid),
+            )
+
+            # Sync proj/* tags (preserve all non-proj/* tags)
+            existing_item_tags = [
+                dict(r)
+                for r in db.execute(
+                    """SELECT it.tagID, t.name
+                       FROM itemTags it JOIN tags t ON it.tagID=t.tagID
+                       WHERE it.itemID=?""",
+                    (iid,),
+                )
+            ]
+            want_proj = set(projects)
+            have_proj: set[str] = set()
+            for et in existing_item_tags:
+                t_norm = (et["name"] or "").lstrip("#").lower()
+                if t_norm.startswith("proj/"):
+                    if t_norm not in want_proj:
+                        db.execute(
+                            "DELETE FROM itemTags WHERE itemID=? AND tagID=?",
+                            (iid, et["tagID"]),
+                        )
+                    else:
+                        have_proj.add(t_norm)
+            for pname in sorted(want_proj - have_proj):
+                tid = ensure_tag(pname)
+                db.execute(
+                    "INSERT OR IGNORE INTO itemTags (itemID, tagID, type) VALUES (?, ?, 0)",
+                    (iid, tid),
+                )
+
+            db.execute(
+                "UPDATE items SET dateModified=?, clientDateModified=?, synced=0 WHERE itemID=?",
+                (ts, ts, iid),
+            )
+            applied_keys.append(item_key)
+
+        if touched_cids:
+            db.executemany(
+                "UPDATE collections SET clientDateModified=?, synced=0 WHERE collectionID=?",
+                [(ts, cid) for cid in touched_cids],
+            )
+
+        db.commit()
+
+        integrity = [r[0] for r in db.execute("PRAGMA integrity_check").fetchall()]
+        if integrity != ["ok"]:
+            raise RuntimeError(f"Zotero 完整性校验失败: {integrity}")
+        fk_errors = [dict(r) for r in db.execute("PRAGMA foreign_key_check").fetchall()]
+        if fk_errors:
+            raise RuntimeError(f"Zotero 外键校验异常: {fk_errors[:3]}")
+
+        return {
+            "backup_path": str(backup_path),
+            "applied_count": len(applied_keys),
+            "applied_keys": applied_keys,
+            "missing_keys": missing_keys,
+            "integrity_check": "ok",
+        }
+    except BaseException:
+        if db.in_transaction:
+            db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+def edit_item_domain(
+    k,
+    uid_or_key: str,
+    domain_group: str,
+    sub_domain: str,
+    projects=None,
+) -> dict:
+    """Edit one Zotero item's Domain and project tags.
+
+    - If Zotero is closed: writes directly to Zotero SQLite (with backup) + updates Atlas kb.sqlite.
+    - If Zotero is running: queues into `.private/domain_overrides.json` + optimistically updates Atlas kb.sqlite.
+    """
+    zotero_dir, library_id, home_dir = _resolve_zotero_source(k)
+    taxonomy = _load_taxonomy(home_dir / "domain_taxonomy.json")
+    g_name, s_name = _validate_domain_pair(taxonomy, domain_group, sub_domain)
+    proj_list = normalize_projects(projects)
+    item_key = uid_or_key.split(":", 1)[1] if uid_or_key.startswith("zotero:") else uid_or_key
+
+    pending = load_pending_overrides(home_dir)
+    if _is_zotero_running():
+        pending[item_key] = {
+            "domain_group": g_name,
+            "sub_domain": s_name,
+            "projects": proj_list,
+            "updated_at": _utc_now_str(),
+        }
+        save_pending_overrides(home_dir, pending)
+        node_info = _update_atlas_node_domain(k, item_key, g_name, s_name, proj_list, queued=True)
+        return {
+            "mode": "queued",
+            "message": f"Zotero 正在运行，已暂存微调（待应用 {len(pending)} 条）；关闭 Zotero 后点击「应用暂存微调」即可双端落库。",
+            "item": node_info,
+            "pending_overrides_count": len(pending),
+        }
+
+    apply_info = _apply_item_edits_to_zotero(
+        zotero_dir,
+        library_id,
+        home_dir,
+        taxonomy,
+        {item_key: {"domain_group": g_name, "sub_domain": s_name, "projects": proj_list}},
+    )
+    if item_key in pending:
+        pending.pop(item_key, None)
+        save_pending_overrides(home_dir, pending)
+    node_info = _update_atlas_node_domain(k, item_key, g_name, s_name, proj_list, queued=False)
+    return {
+        "mode": "live",
+        "message": "已同步写入 Zotero 与知识星图。",
+        "item": node_info,
+        "backup_path": apply_info["backup_path"],
+        "pending_overrides_count": len(pending),
+    }
+
+
+def apply_pending_overrides(k) -> dict:
+    """Apply all queued overrides in `.private/domain_overrides.json` to Zotero + Atlas."""
+    zotero_dir, library_id, home_dir = _resolve_zotero_source(k)
+    taxonomy = _load_taxonomy(home_dir / "domain_taxonomy.json")
+    pending = load_pending_overrides(home_dir)
+    if not pending:
+        return {
+            "applied_count": 0,
+            "pending_overrides_count": 0,
+            "message": "当前没有待应用的暂存微调。",
+        }
+    apply_info = _apply_item_edits_to_zotero(zotero_dir, library_id, home_dir, taxonomy, pending)
+    for item_key in apply_info["applied_keys"]:
+        spec = pending.get(item_key)
+        if spec:
+            try:
+                _update_atlas_node_domain(
+                    k,
+                    item_key,
+                    spec["domain_group"],
+                    spec["sub_domain"],
+                    normalize_projects(spec.get("projects", [])),
+                    queued=False,
+                )
+            except KeyError:
+                pass
+        pending.pop(item_key, None)
+    save_pending_overrides(home_dir, pending)
+    return {
+        "applied_count": apply_info["applied_count"],
+        "missing_keys": apply_info["missing_keys"],
+        "backup_path": apply_info["backup_path"],
+        "pending_overrides_count": len(pending),
+        "message": f"已将 {apply_info['applied_count']} 条暂存微调写入 Zotero 并同步图谱。",
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Zotero Domain 分类与重组引擎")
     mode = parser.add_mutually_exclusive_group()

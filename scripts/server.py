@@ -22,6 +22,7 @@ ASSETS = {
         for f in ("style.css", "atlas.js", "sky.js", "panels.js", "panorama.js", "discovery.js")
     },
 }
+_WRITE_LOCK = threading.Lock()
 CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
 
 
@@ -48,12 +49,16 @@ def parse(opt):
 def query(k, route, opt):
     g = Graph(k, web=True)
     if route == "init":
+        import zotero_domains
+
         stored = k.one("SELECT value FROM settings WHERE key='viewer_options'")
         opts = json.loads(stored[0]) if stored else {}
         return dict(
             sources=g.sources(),
             stats=g.stats(),
             domains=g.domains(),
+            taxonomy=zotero_domains.get_taxonomy_options(k.home),
+            pending_overrides_count=len(zotero_domains.load_pending_overrides(k.home)),
             options=opts,
             theta=k.cfg["theta"],
             time=datetime.fromtimestamp((k.home / "kb.sqlite").stat().st_mtime).strftime(
@@ -66,7 +71,12 @@ def query(k, route, opt):
             warnings=coverage(k, list(k.sources)),
         )
     if route == "domains":
-        return g.domains(opt)
+        import zotero_domains
+
+        d = g.domains(opt)
+        d["taxonomy"] = zotero_domains.get_taxonomy_options(k.home)
+        d["pending_overrides_count"] = len(zotero_domains.load_pending_overrides(k.home))
+        return d
     if route == "graph":
         opt["limit"] = min(500, int(opt.get("limit", 250)))
         graph = g.project(opt)
@@ -248,6 +258,62 @@ class Handler(BaseHTTPRequestHandler):
             from discovery import discover, queue
 
             result = (discover if route == "discover" else queue)(opt)
+        elif route in ("zotero-sync", "zotero-domain-edit", "zotero-apply-overrides"):
+            import zotero_domains
+
+            with _WRITE_LOCK:
+                k = Store(readonly=False)
+                try:
+                    if route == "zotero-sync":
+                        from inventory import sync
+                        from search import embed
+
+                        sync_res = sync(k, "zotero", False)
+                        if k.cfg.get("e5"):
+                            embed(k)
+                        k.check()
+                        k.flush()
+                        g = Graph(k, web=True)
+                        d = g.domains()
+                        d["taxonomy"] = zotero_domains.get_taxonomy_options(k.home)
+                        d["pending_overrides_count"] = len(
+                            zotero_domains.load_pending_overrides(k.home)
+                        )
+                        result = dict(
+                            synced=True,
+                            changes=sync_res.get("changes", {}),
+                            domains=d,
+                            stats=g.stats(),
+                        )
+                    elif route == "zotero-domain-edit":
+                        uid = opt.get("uid")
+                        dg = opt.get("domain_group")
+                        sd = opt.get("sub_domain")
+                        if not isinstance(uid, str) or not isinstance(dg, str) or not isinstance(sd, str):
+                            raise ValueError("缺少必要的 uid / domain_group / sub_domain 参数")
+                        edit_res = zotero_domains.edit_item_domain(
+                            k, uid, dg, sd, opt.get("projects")
+                        )
+                        k.check()
+                        k.flush()
+                        g = Graph(k, web=True)
+                        d = g.domains()
+                        d["taxonomy"] = zotero_domains.get_taxonomy_options(k.home)
+                        d["pending_overrides_count"] = edit_res["pending_overrides_count"]
+                        edit_res["domains"] = d
+                        result = edit_res
+                    else:
+                        apply_res = zotero_domains.apply_pending_overrides(k)
+                        k.check()
+                        k.flush()
+                        g = Graph(k, web=True)
+                        d = g.domains()
+                        d["taxonomy"] = zotero_domains.get_taxonomy_options(k.home)
+                        d["pending_overrides_count"] = apply_res["pending_overrides_count"]
+                        apply_res["domains"] = d
+                        result = apply_res
+                finally:
+                    k.db.close()
         else:
             k = Store(readonly=True)
             try:
@@ -265,13 +331,18 @@ class Handler(BaseHTTPRequestHandler):
             pass
         except (KeyError, FileNotFoundError):
             self.reply(dict(error="未找到该条目，请刷新。"), 404)
-        except (TypeError, ValueError, IndexError, AttributeError):
-            self.reply(dict(error="查询条件无效或结果已失效，请刷新后重试。"), 400)
+        except (TypeError, ValueError, IndexError, AttributeError) as e:
+            msg = str(e)
+            self.reply(
+                dict(error=msg if msg and len(msg) < 120 else "查询条件无效或结果已失效，请刷新后重试。"),
+                400,
+            )
         except RuntimeError as e:
             reason = str(e)
+            safe = reason.startswith(("OpenAlex", "Zotero", "请先"))
             self.reply(
-                dict(error=reason if reason.startswith("OpenAlex") else "查询繁忙，请稍后重试。"),
-                502,
+                dict(error=reason if safe else "查询繁忙，请稍后重试。"),
+                502 if reason.startswith("OpenAlex") else 409 if safe else 502,
             )
         except sqlite3.OperationalError:
             self.reply(dict(error="索引正在更新或尚未初始化，请稍后刷新。"), 503)

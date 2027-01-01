@@ -80,7 +80,9 @@ async function detail(i) {
         ? [n.domain_group]
         : [];
   const projTags = n.projects || [];
-  if (domPaths.length || projTags.length) {
+  const isZoteroRecord = n.s === 'zotero' && i.startsWith('zotero:') && n.b === undefined;
+  let editForm = null;
+  if (domPaths.length || projTags.length || isZoteroRecord) {
     const badges = el('div', 'domainBadges');
     for (const dp of domPaths) {
       const grp = dp.split(' / ')[0];
@@ -106,7 +108,77 @@ async function detail(i) {
       pb.title = '按此项目标签筛选';
       badges.append(pb);
     }
+    if (isZoteroRecord && TAXONOMY.length) {
+      const toggle = button('domainEditToggle', '✎ 微调', () => {
+        if (!editForm) return;
+        editForm.hidden = !editForm.hidden;
+        toggle.classList.toggle('active', !editForm.hidden);
+      });
+      toggle.title = '微调此文献的研究领域与项目标签';
+      badges.append(toggle);
+    }
     box.append(badges);
+  }
+  if (isZoteroRecord && TAXONOMY.length) {
+    editForm = el('div', 'domainEditForm');
+    editForm.hidden = true;
+    const sel = el('select', 'domainSelect');
+    sel.setAttribute('aria-label', '选择研究领域');
+    const curDom = n.domain || '';
+    for (const g of TAXONOMY) {
+      const og = el('optgroup');
+      og.label = g.name;
+      for (const sd of g.subdomains || []) {
+        const val = g.name + ' / ' + sd;
+        const opt = el('option', '', sd);
+        opt.value = val;
+        if (val === curDom) opt.selected = true;
+        og.append(opt);
+      }
+      sel.append(og);
+    }
+    const projInput = el('input', 'projInput');
+    projInput.type = 'text';
+    projInput.placeholder = '项目标签（逗号分隔，如 proj/chempilot，可留空）';
+    projInput.value = projTags.join(', ');
+    const actions = el('div', 'domainEditActions');
+    const saveBtn = button('action primary', '保存微调', async () => {
+      const chosen = sel.value || '';
+      const sep = chosen.indexOf(' / ');
+      if (sep < 0) return;
+      const dg = chosen.slice(0, sep);
+      const sd = chosen.slice(sep + 3);
+      saveBtn.disabled = true;
+      saveBtn.textContent = '保存中…';
+      try {
+        const res = await api(
+          'zotero-domain-edit',
+          { uid: i, domain_group: dg, sub_domain: sd, projects: projInput.value },
+          'domain-edit',
+        );
+        if (res) {
+          applyDomainPayload(res.domains);
+          notice(res.message || '微调已保存');
+          refresh();
+          detail(i);
+        }
+      } finally {
+        saveBtn.disabled = false;
+        saveBtn.textContent = '保存微调';
+      }
+    });
+    const cancelBtn = button('action', '取消', () => {
+      editForm.hidden = true;
+    });
+    actions.append(saveBtn, cancelBtn);
+    editForm.append(
+      el('label', 'editLbl', '主研究领域（Domain）'),
+      sel,
+      el('label', 'editLbl', '项目标签（Projects）'),
+      projInput,
+      actions,
+    );
+    box.append(editForm);
   }
   const hiddenTags = new Set([
     ...domPaths,
