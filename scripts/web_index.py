@@ -17,7 +17,7 @@ def watch(k):
             db.execute(f"""CREATE TEMP TRIGGER web_{table}_{op} AFTER {op} ON {table}
                          WHEN NOT EXISTS (SELECT 1 FROM web_dirty)
                          BEGIN INSERT INTO web_dirty VALUES(1); END""")
-    k.web_signature = dump([2, sorted(k.sources), k.cfg["theta"], k.cfg["beta"]])
+    k.web_signature = dump([3, sorted(k.sources), k.cfg["theta"], k.cfg["beta"]])
     if not k.one("SELECT 1 FROM settings WHERE key='web_index' AND value=?", k.web_signature):
         db.execute("INSERT INTO web_dirty VALUES(1)")
 
@@ -53,7 +53,7 @@ def refresh(k):
     )
     INSERT INTO web_rank
     SELECT uid,source_id,node_type,avail,status,deg,inc,local,
-      round(log1p(hit_count)+?*inc+?*(source_id='main')+?*(status IN ('hot','verified')),8),
+      round(log1p(hit_count)+?*log1p(inc)+?*(source_id='main')+?*(status IN ('hot','verified')),8),
       CASE WHEN avail='stub' AND inc>=2 THEN 'reading_gap'
            WHEN type='pdf_library' AND hit_count>=? AND NOT linked THEN 'knowledge_gap' END,
       pg AND status='warm' AND (pinned OR hit_count>=?),
