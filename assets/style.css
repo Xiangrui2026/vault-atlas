@@ -2299,6 +2299,16 @@ a.similar-title:hover {
   color: var(--mint);
 }
 /* Collapsible desktop sidebar & decluttered drawers */
+.brand {
+  width: auto;
+  min-width: var(--left);
+  gap: 8px;
+  padding-left: 14px;
+}
+.brand strong,
+.brand small {
+  white-space: nowrap;
+}
 #menu {
   display: inline-flex !important;
   align-items: center;
