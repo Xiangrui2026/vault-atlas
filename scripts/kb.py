@@ -53,6 +53,7 @@ def options():
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--no-promote", action="store_true")
     p.add_argument("--no-align", action="store_true")
+    p.add_argument("--no-domains", action="store_true")
     p.add_argument("--limit", type=int, default=0)
     p.add_argument("--recent-orphans", type=int, default=20)
     p.add_argument("--embed-titles", action="store_true")
@@ -269,6 +270,7 @@ def run(k, a):
             dry_run=a.dry_run,
             no_promote=a.no_promote,
             no_align=a.no_align,
+            no_domains=a.no_domains,
             limit=a.limit,
             recent_orphans=a.recent_orphans,
             embed_titles=a.embed_titles,

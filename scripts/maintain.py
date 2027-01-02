@@ -164,12 +164,89 @@ def scan_orphan_pngs(k, recent_limit=20):
     }
 
 
+def maintain_zotero_domains(k, *, dry_run=False, no_domains=False):
+    """Safely auto-classify newly added uncategorized Zotero papers when Zotero is closed."""
+    if "zotero" not in getattr(k, "sources", {}):
+        return {"pending_unclassified": 0, "applied": 0, "skipped_reason": "zotero_not_configured"}
+    import zotero_domains
+
+    try:
+        zotero_dir, _, _ = zotero_domains._resolve_zotero_source(k)
+        if not (zotero_dir / "zotero.sqlite").is_file():
+            return {
+                "pending_unclassified": 0,
+                "applied": 0,
+                "skipped_reason": "zotero_inaccessible",
+            }
+        plan = zotero_domains.run_zotero_domains(k, apply=False, reorganize_all=False, preview_limit=10)
+    except Exception as exc:
+        return {
+            "pending_unclassified": 0,
+            "applied": 0,
+            "skipped_reason": "zotero_inaccessible",
+            "error": str(exc),
+        }
+
+    pending = int(plan.get("processed_items", 0))
+    if pending == 0:
+        return {
+            "total_items": plan.get("total_items", 0),
+            "pending_unclassified": 0,
+            "applied": 0,
+            "skipped_reason": "up_to_date",
+        }
+    if dry_run:
+        return {
+            "total_items": plan.get("total_items", 0),
+            "pending_unclassified": pending,
+            "applied": 0,
+            "sample": plan.get("sample_reassignments", []),
+            "skipped_reason": "dry_run",
+        }
+    if no_domains:
+        return {
+            "total_items": plan.get("total_items", 0),
+            "pending_unclassified": pending,
+            "applied": 0,
+            "skipped_reason": "no_domains",
+        }
+    if zotero_domains._is_zotero_running():
+        return {
+            "total_items": plan.get("total_items", 0),
+            "pending_unclassified": pending,
+            "applied": 0,
+            "sample": plan.get("sample_reassignments", []),
+            "skipped_reason": "zotero_running",
+            "note": f"检测到 {pending} 篇未归类新论文，但 Zotero 正在运行；关闭 Zotero 后下次巡检将自动归类。",
+        }
+    try:
+        res = zotero_domains.run_zotero_domains(k, apply=True, reorganize_all=False, preview_limit=10)
+        sync_fast = zotero_domains.sync_zotero_domains_fast(k)
+        return {
+            "total_items": res.get("total_items", 0),
+            "pending_unclassified": pending,
+            "applied": int(res.get("apply_summary", {}).get("modified_items", pending)),
+            "sample": res.get("sample_reassignments", []),
+            "synced_fast": bool(sync_fast),
+            "skipped_reason": None,
+        }
+    except Exception as exc:
+        return {
+            "total_items": plan.get("total_items", 0),
+            "pending_unclassified": pending,
+            "applied": 0,
+            "skipped_reason": "apply_error",
+            "error": str(exc),
+        }
+
+
 def run_maintain(
     k,
     *,
     dry_run=False,
     no_promote=False,
     no_align=False,
+    no_domains=False,
     limit=0,
     recent_orphans=20,
     embed_titles=False,
@@ -274,15 +351,20 @@ def run_maintain(
 
     oa_summary = library_edges.update(k, apply=not (dry_run or no_align), limit=500)
 
+    # 6. Safe incremental Zotero Domain auto-classification (only when Zotero is closed)
+    domains_summary = maintain_zotero_domains(k, dry_run=dry_run, no_domains=no_domains)
+
     return {
         "dry_run": dry_run,
         "no_promote": no_promote,
         "no_align": no_align,
+        "no_domains": no_domains,
         "limit": limit,
         "main_vault": main_section,
         "hot_promotion": promotion,
         "orphan_pngs": orphans,
         "paper_cards": cards_summary,
         "oa_sync": oa_summary,
+        "zotero_domains": domains_summary,
         "seconds": round(time.monotonic() - started, 3),
     }
