@@ -8,7 +8,7 @@
 </head>
 <body>
 <header inert>
-  <div class="brand"><button id="menu" aria-label="来源与筛选"></button>
+  <div class="brand"><button id="menu" aria-label="收起或展开侧边栏" title="收起/展开侧边栏"></button>
     <svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true">
     <g stroke="#78e2db" stroke-width="1.5" fill="none" transform="rotate(-37 18 18)">
     <ellipse cx="18" cy="18" rx="17" ry="7"/><ellipse cx="18" cy="18" rx="7" ry="17"/></g>
@@ -26,7 +26,6 @@
 </header>
 <main inert>
   <aside id="side">
-    <div class="numbers"><div><small>节点总数</small><b id="numN"></b></div><div><small>关系总数</small><b id="numE"></b></div></div>
     <section id="disciplineSection"><h3>学习学科<button id="allDisciplines">全部</button></h3><div id="disciplines"></div></section>
     <section id="sourceSection"><h3>来源图层<button id="all">全部开启</button></h3><div id="sources"></div></section>
     <section id="domainSection" hidden>
@@ -51,7 +50,7 @@
       <div id="topBar">
         <button class="bar" id="backToBoard" hidden>← 领域总览</button>
         <div id="views" class="bar"><button data-view="trunk" title="自动抽取核心笔记与代表资料的骨架图">核心脉络</button><button data-view="overview" title="按学科与真实书架文件夹总览学习笔记、教材与讲义">学科书架</button><button data-view="ego" title="以当前选中项为中心，向外展开 1 跳或 2 跳关联">关联展开</button><button data-view="papers" title="仅展示存在真实引用关系的论文上下游脉络">引用网络</button></div>
-        <div class="bar" id="layoutBar"><button id="layoutToggle" title="按发表年份排列节点（时间轴视图）" aria-pressed="false">时间轴</button></div>
+        <div class="bar" id="layoutBar"><button id="layoutToggle" title="按发表年份排列论文（时间轴视图）" aria-pressed="false">时间轴</button><button id="stubToggle" title="展开邻域时显示库外虚引用节点" aria-pressed="false">虚引用</button></div>
         <div class="bar" id="hops"><button data-radius="1">1 跳</button><button data-radius="2">2 跳</button></div>
         <button class="bar" id="back">返回</button>
         <button class="bar" id="domainChip" hidden title="点击清除领域/项目筛选"></button>

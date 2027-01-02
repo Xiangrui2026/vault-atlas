@@ -547,8 +547,15 @@ async function detail(i) {
     }
     box.append(det);
   }
+  const isPaperNode =
+    n.s === 'zotero' || Boolean(n.doi) || Boolean(n.oa) || (n.k === 'source' && n.s === 'refs');
   const actions = el('div', 'actions');
   actions.append(button('action primary', '展开邻域', () => focusNode(i)));
+  if (isPaperNode) {
+    const stubExp = button('action', '展开含虚引用', () => expandWithStubs(i));
+    stubExp.title = '同时展开库内引用与库外虚引用节点';
+    actions.append(stubExp);
+  }
   for (const edge of result.editions) {
     const j = edge[0] === i ? edge[1] : edge[0];
     const edition = editionLabel(i, edge);
@@ -576,22 +583,15 @@ async function detail(i) {
         book.url + (n.p ? '#page=' + n.p : ''),
       ),
     );
-  if (
-    n.oa ||
-    n.doi ||
-    (n.k === 'source' && (n.s === 'zotero' || n.s === 'papers' || n.a === 'stub'))
-  ) {
-    const group = el('div', 'paperActions');
-    for (const [kind, label] of Object.entries(directions))
-      group.append(button('action', label, () => openDiscovery(i, n.t, kind)));
-    box.append(el('h3', 'divider', 'OpenAlex · 在线查找'), group);
-  }
-  if (n.oa) actions.append(link('OpenAlex', 'https://openalex.org/' + n.oa));
-  if (n.doi) actions.append(link('DOI', 'https://doi.org/' + encodeURI(n.doi)));
+  box.append(actions);
+
+  const extRow = el('div', 'extLinksRow');
+  if (n.doi) extRow.append(link('DOI ↗', 'https://doi.org/' + encodeURI(n.doi)));
   if (n.arxiv_id)
-    actions.append(link('arXiv', 'https://arxiv.org/abs/' + encodeURIComponent(n.arxiv_id)));
-  actions.append(
-    button('action', '复制标识', async (e) => {
+    extRow.append(link('arXiv ↗', 'https://arxiv.org/abs/' + encodeURIComponent(n.arxiv_id)));
+  if (n.oa) extRow.append(link('OpenAlex ↗', 'https://openalex.org/' + n.oa));
+  extRow.append(
+    button('action subtleBtn', '复制标识', async (e) => {
       const button = e.currentTarget;
       try {
         await navigator.clipboard.writeText(uid(i));
@@ -601,11 +601,9 @@ async function detail(i) {
       }
     }),
   );
-  box.append(actions);
+  if (extRow.childElementCount) box.append(extRow);
 
   // On-demand scholarly enrichment panels (Citation Context & Similar Papers)
-  const isPaperNode =
-    n.s === 'zotero' || Boolean(n.doi) || Boolean(n.oa) || (n.k === 'source' && n.s === 'refs');
   if (isPaperNode) {
     const enrichRow = el('div', 'paper-enrich-actions');
     const enrichPanel = el('section', 'enrich-panel');
@@ -946,6 +944,19 @@ async function detail(i) {
       }
       enrichPanel.append(listEl);
     }
+  }
+  if (
+    n.oa ||
+    n.doi ||
+    (n.k === 'source' && (n.s === 'zotero' || n.s === 'papers' || n.a === 'stub'))
+  ) {
+    const fold = el('details', 'drawerFold');
+    fold.append(el('summary', '', 'OpenAlex 在线查上下游（参考文献 / 施引）'));
+    const group = el('div', 'paperActions');
+    for (const [kind, label] of Object.entries(directions))
+      group.append(button('action', label, () => openDiscovery(i, n.t, kind)));
+    fold.append(group);
+    box.append(fold);
   }
   if (n.possible) {
     box.append(el('h3', 'divider', '待确认匹配'));

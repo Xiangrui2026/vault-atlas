@@ -91,8 +91,10 @@ const STUDY_DISCIPLINES = [
 ];
 const DISCIPLINE_LABEL = Object.fromEntries(STUDY_DISCIPLINES.map((d) => [d.key, d.label]));
 const filters = () => {
+  const srcs = [...state.sources];
+  if (state.stubs && 'refs' in S && !srcs.includes('refs')) srcs.push('refs');
   const f = {
-    sources: [...state.sources],
+    sources: srcs,
     temps: [...state.temps],
     rels: [...state.rels],
     stubs: state.stubs,
@@ -216,7 +218,7 @@ const state = {
   sources: new Set(initialSources),
   rels: new Set(opts.rels || Object.keys(rels)),
   temps: new Set(Object.keys(temperatures)),
-  stubs: opts.stubs !== false,
+  stubs: opts.stubs === true,
   selected: null,
   labels: true,
   page: 0,
@@ -664,6 +666,13 @@ function navigate(view, anchors = [], preSnap = null, recordHistory = true) {
   state.anchors = [...anchors];
   tab('map');
 }
+function expandWithStubs(i) {
+  const prev = snapshotState();
+  state.stubs = true;
+  if (state.radius < 1) state.radius = 1;
+  syncLayoutToggle();
+  focusNode(i, prev);
+}
 function focusNode(i, preSnap = null) {
   const snap = preSnap || snapshotState();
   const n = N[i];
@@ -713,6 +722,7 @@ $('backToBoard').onclick = switchToResearchBoard;
 function syncLayoutToggle() {
   const bar = $('layoutBar');
   const btn = $('layoutToggle');
+  const stubBtn = $('stubToggle');
   if (!btn) return;
   if (state.mode !== 'research' && state.layout !== 'force') state.layout = 'force';
   const visible = state.tab === 'map' && state.mode === 'research' && state.view !== 'overview';
@@ -723,12 +733,29 @@ function syncLayoutToggle() {
   btn.setAttribute('aria-pressed', String(on));
   btn.textContent = on ? '时间轴 ✓' : '时间轴';
   btn.title = on ? '切换回力导向布局' : '按发表年份排列论文（时间轴视图）';
+  if (stubBtn) {
+    stubBtn.hidden = !visible;
+    stubBtn.classList.toggle('active', state.stubs);
+    stubBtn.setAttribute('aria-pressed', String(state.stubs));
+    stubBtn.textContent = state.stubs ? '虚引用 ✓' : '虚引用';
+    stubBtn.title = state.stubs
+      ? '已开启库外虚引用（点击关闭）'
+      : '开启后，展开邻域将同时显示库外虚引用节点';
+  }
 }
 $('layoutToggle').onclick = () => {
   state.layout = state.layout === 'timeline' ? 'force' : 'timeline';
   syncLayoutToggle();
   if (state.tab === 'map' && state.view !== 'overview') layout();
 };
+if ($('stubToggle')) {
+  $('stubToggle').onclick = () => {
+    state.stubs = !state.stubs;
+    syncLayoutToggle();
+    state.page = 0;
+    refresh();
+  };
+}
 syncLayoutToggle();
 for (const b of $('views').children)
   b.onclick = () => {
@@ -746,7 +773,17 @@ $('studyTab').onclick = switchToStudy;
 $('researchTab').onclick = switchToResearchBoard;
 $('listTab').onclick = () => tab('list');
 $('gapTab').onclick = () => tab('gap');
-$('menu').onclick = () => $('side').classList.toggle('visible');
+$('menu').onclick = () => {
+  if (window.innerWidth <= 900) {
+    $('side').classList.toggle('visible');
+  } else {
+    document.body.classList.toggle('side-collapsed');
+    if (state.tab === 'map') {
+      resize();
+      fit();
+    }
+  }
+};
 function syncSidebarLayout() {
   const isResearch = state.tab === 'board' || (state.tab === 'map' && state.mode === 'research');
   const srcSec = $('sourceSection');
@@ -993,8 +1030,8 @@ async function syncZoteroAction(btn) {
     if (res) {
       applyDomainPayload(res.domains);
       if (res.stats) {
-        $('numN').textContent = fmt(res.stats.nodes);
-        $('numE').textContent = fmt(res.stats.edges);
+        if ($('numN')) $('numN').textContent = fmt(res.stats.nodes);
+        if ($('numE')) $('numE').textContent = fmt(res.stats.edges);
       }
       const ch = res.changes || {};
       const delta = (ch.added || 0) + (ch.changed || 0) + (ch.moved || 0) + (ch.missing || 0);
@@ -1075,6 +1112,6 @@ $('clear').onclick = () => {
   state.discipline = null;
   navigate('trunk');
 };
-$('numN').textContent = fmt(data.stats.nodes);
-$('numE').textContent = fmt(data.stats.edges);
+if ($('numN')) $('numN').textContent = fmt(data.stats.nodes);
+if ($('numE')) $('numE').textContent = fmt(data.stats.edges);
 $('time').textContent = '更新于 ' + data.time;

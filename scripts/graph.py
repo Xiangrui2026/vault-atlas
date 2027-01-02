@@ -489,6 +489,9 @@ class Graph:
             seeds = opt.get("focus") or []
             if not seeds and view == "focus":
                 raise ValueError("Missing focus")
+            allow_stub_refs = bool(opt.get("stubs", True)) and (
+                opt.get("sources") is None or "refs" in opt.get("sources")
+            )
             chosen = {}
             layer = set(seeds)
             for depth in range(radius + 1):
@@ -499,7 +502,12 @@ class Graph:
                     cond, params = f"uid IN ({marks(layer)})", list(layer)
                 else:
                     cond, params = "seed", []
-                take = self.ids(where + " AND " + cond, [*args, *params], limit - len(chosen))
+                eff_where = (
+                    f"(({where}) OR (sid='refs' AND availability='stub'))"
+                    if allow_stub_refs and (depth > 0 or seeds)
+                    else where
+                )
+                take = self.ids(eff_where + " AND " + cond, [*args, *params], limit - len(chosen))
                 chosen.update(dict.fromkeys(take, depth))
                 if not take or len(chosen) >= limit or depth == radius:
                     break
