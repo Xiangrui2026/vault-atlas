@@ -188,11 +188,26 @@ def maintain_zotero_domains(k, *, dry_run=False, no_domains=False):
         }
 
     pending = int(plan.get("processed_items", 0))
+    # Detect emerging low-confidence clusters for self-evolving taxonomy proposals (Scheme B)
+    proposals_summary = None
+    try:
+        zotero_dir, library_id, home_dir = zotero_domains._resolve_zotero_source(k)
+        taxonomy = zotero_domains._load_taxonomy(home_dir / "domain_taxonomy.json")
+        with zotero_domains._readonly_zotero_snapshot(zotero_dir, home_dir) as zdb:
+            _, zitems = zotero_domains._read_zotero_state(zdb, library_id)
+        plan_items = zotero_domains.classify_items(zitems, taxonomy, reorganize_all=False)
+        proposals_summary = zotero_domains.detect_taxonomy_proposals(
+            plan_items, home_dir, persist=not dry_run
+        )
+    except Exception:
+        proposals_summary = None
+
     if pending == 0:
         return {
             "total_items": plan.get("total_items", 0),
             "pending_unclassified": 0,
             "applied": 0,
+            "taxonomy_proposals": proposals_summary,
             "skipped_reason": "up_to_date",
         }
     if dry_run:
@@ -201,6 +216,7 @@ def maintain_zotero_domains(k, *, dry_run=False, no_domains=False):
             "pending_unclassified": pending,
             "applied": 0,
             "sample": plan.get("sample_reassignments", []),
+            "taxonomy_proposals": proposals_summary,
             "skipped_reason": "dry_run",
         }
     if no_domains:
@@ -208,6 +224,7 @@ def maintain_zotero_domains(k, *, dry_run=False, no_domains=False):
             "total_items": plan.get("total_items", 0),
             "pending_unclassified": pending,
             "applied": 0,
+            "taxonomy_proposals": proposals_summary,
             "skipped_reason": "no_domains",
         }
     if zotero_domains._is_zotero_running():
@@ -216,6 +233,7 @@ def maintain_zotero_domains(k, *, dry_run=False, no_domains=False):
             "pending_unclassified": pending,
             "applied": 0,
             "sample": plan.get("sample_reassignments", []),
+            "taxonomy_proposals": proposals_summary,
             "skipped_reason": "zotero_running",
             "note": f"检测到 {pending} 篇未归类新论文，但 Zotero 正在运行；关闭 Zotero 后下次巡检将自动归类。",
         }
@@ -227,6 +245,7 @@ def maintain_zotero_domains(k, *, dry_run=False, no_domains=False):
             "pending_unclassified": pending,
             "applied": int(res.get("apply_summary", {}).get("modified_items", pending)),
             "sample": res.get("sample_reassignments", []),
+            "taxonomy_proposals": proposals_summary,
             "synced_fast": bool(sync_fast),
             "skipped_reason": None,
         }

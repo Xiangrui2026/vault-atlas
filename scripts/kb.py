@@ -75,6 +75,15 @@ def options():
     p.add_argument("--dry-run", action="store_true")
     sub.add_parser("mineru-status")
     sub.add_parser("paper-cards")
+    sub.add_parser("taxonomy-proposals")
+    p = sub.add_parser("taxonomy-approve")
+    p.add_argument("proposal_id")
+    p.add_argument("--group")
+    p.add_argument("--sub")
+    p.add_argument("--keywords", nargs="+")
+    p.add_argument("--apply", action="store_true")
+    p = sub.add_parser("taxonomy-dismiss")
+    p.add_argument("proposal_id")
     p = sub.add_parser("lint")
     p.add_argument("path", nargs="?", help="可选：单篇笔记或目录路径，省略则巡检主库核心笔记")
     p.add_argument("--limit", type=int, default=100)
@@ -328,6 +337,25 @@ def run(k, a):
         import paper_cards
 
         return paper_cards.sync_paper_cards(k)
+    if cmd == "taxonomy-proposals":
+        import zotero_domains
+
+        return zotero_domains.load_taxonomy_proposals(k.home)
+    if cmd == "taxonomy-approve":
+        import zotero_domains
+
+        return zotero_domains.approve_taxonomy_proposal(
+            k,
+            a.proposal_id,
+            group_name=a.group,
+            sub_name=a.sub,
+            keywords=a.keywords,
+            apply=a.apply,
+        )
+    if cmd == "taxonomy-dismiss":
+        import zotero_domains
+
+        return zotero_domains.dismiss_taxonomy_proposal(k.home, a.proposal_id)
     if cmd == "lint":
         import note_tools
 
@@ -564,6 +592,7 @@ def main():
         readonly = a.cmd in (
             "status",
             "mineru-status",
+            "taxonomy-proposals",
             "lint",
             "locate",
             "show",

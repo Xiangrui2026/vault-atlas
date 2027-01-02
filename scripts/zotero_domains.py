@@ -1436,6 +1436,271 @@ def sync_zotero_domains_fast(k) -> dict:
     return {"checked": checked, "changed": changed}
 
 
+# ---------------------------------------------------------------------------
+# Controlled Self-Evolution: Low-Confidence Taxonomy Proposals (Scheme B)
+# ---------------------------------------------------------------------------
+
+_PROPOSAL_STOPWORDS = {
+    "the", "and", "for", "with", "from", "that", "this", "into", "over", "under",
+    "using", "used", "based", "via", "through", "between", "within", "across",
+    "study", "studies", "method", "methods", "approach", "approaches", "model",
+    "models", "modeling", "system", "systems", "analysis", "review", "survey",
+    "towards", "toward", "novel", "new", "high", "large", "small", "fast",
+    "efficient", "accurate", "improved", "enhanced", "general", "universal",
+    "deep", "learning", "neural", "network", "networks", "data", "driven",
+    "design", "prediction", "predicting", "discovery", "framework", "benchmark",
+    "performance", "properties", "property", "effect", "effects", "role",
+    "mechanism", "mechanisms", "application", "applications", "theory",
+    "structure", "structures", "dynamics", "state", "states", "energy",
+    "surface", "reaction", "reactions", "chemical", "chemistry", "molecular",
+    "molecules", "materials", "material", "quantum", "science", "scientific",
+    "research", "基于", "研究", "方法", "模型", "分析", "综述", "系统", "设计",
+}
+
+
+def _proposals_path(home_dir: Path | None = None) -> Path:
+    root = Path(home_dir).resolve() if home_dir else HOME
+    return root / ".private" / "taxonomy_proposals.json"
+
+
+def load_taxonomy_proposals(home_dir: Path | None = None) -> dict:
+    p = _proposals_path(home_dir)
+    if not p.is_file():
+        return {"proposals": [], "dismissed_ids": [], "updated_at": None}
+    try:
+        data = json.loads(p.read_text(encoding="utf-8-sig"))
+        if isinstance(data, dict):
+            data.setdefault("proposals", [])
+            data.setdefault("dismissed_ids", [])
+            return data
+    except Exception:
+        pass
+    return {"proposals": [], "dismissed_ids": [], "updated_at": None}
+
+
+def _save_taxonomy_proposals(home_dir: Path | None, data: dict) -> None:
+    p = _proposals_path(home_dir)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    data["updated_at"] = _utc_timestamp()
+    p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _extract_topic_terms(title: str) -> set[str]:
+    terms: set[str] = set()
+    if not title:
+        return terms
+    for m in re.finditer(r"[A-Za-z][A-Za-z0-9\-]{2,}", title):
+        tok = m.group(0).lower().strip("-")
+        if len(tok) >= 4 and tok not in _PROPOSAL_STOPWORDS:
+            terms.add(tok)
+        elif len(tok) == 3 and m.group(0).isupper() and tok not in _PROPOSAL_STOPWORDS:
+            terms.add(tok)
+    for m in re.finditer(r"[\u4e00-\u9fff]{2,6}", title):
+        seg = m.group(0)
+        if seg not in _PROPOSAL_STOPWORDS:
+            terms.add(seg)
+    return terms
+
+
+def detect_taxonomy_proposals(
+    plan_items: list[dict],
+    home_dir: Path | None = None,
+    *,
+    min_cluster_size: int = 3,
+    persist: bool = True,
+) -> dict:
+    """Cluster low-confidence / fallback papers to propose new controlled sub-domains."""
+    import hashlib
+
+    store = load_taxonomy_proposals(home_dir)
+    dismissed = set(store.get("dismissed_ids") or [])
+    existing_by_id = {p["id"]: p for p in store.get("proposals") or [] if isinstance(p, dict) and p.get("id")}
+
+    low_items = [
+        p for p in plan_items if p.get("low_confidence") or p.get("reason") == "fallback_default"
+    ]
+    if len(low_items) < min_cluster_size:
+        pending = [p for p in existing_by_id.values() if p.get("status") == "pending"]
+        return {"pending_count": len(pending), "proposals": pending, "low_confidence_total": len(low_items)}
+
+    term_to_indices: dict[str, set[int]] = defaultdict(set)
+    item_terms: list[set[str]] = []
+    for idx, p in enumerate(low_items):
+        tset = _extract_topic_terms(p.get("title") or "")
+        item_terms.append(tset)
+        for tok in tset:
+            term_to_indices[tok].add(idx)
+
+    # Candidate seed terms appearing in >= min_cluster_size low-confidence papers
+    frequent_terms = sorted(
+        ((len(idxs), tok, idxs) for tok, idxs in term_to_indices.items() if len(idxs) >= min_cluster_size),
+        key=lambda x: (-x[0], x[1]),
+    )
+
+    used_items: set[int] = set()
+    new_proposals: list[dict] = []
+    for _, seed_term, idxs in frequent_terms:
+        cluster = sorted(idxs - used_items)
+        if len(cluster) < min_cluster_size:
+            continue
+        # Rank shared terms inside this cluster
+        freq: dict[str, int] = defaultdict(int)
+        group_votes: dict[str, int] = defaultdict(int)
+        for i in cluster:
+            for tok in item_terms[i]:
+                freq[tok] += 1
+            grp = low_items[i].get("domain_group")
+            if grp:
+                group_votes[grp] += 1
+        top_terms = [
+            tok for tok, cnt in sorted(freq.items(), key=lambda kv: (-kv[1], kv[0])) if cnt >= 2
+        ][:6]
+        if not top_terms:
+            top_terms = [seed_term]
+
+        sig = hashlib.sha1("|".join(sorted(top_terms[:3])).encode("utf-8")).hexdigest()[:8]
+        pid = f"prop_{sig}"
+        if pid in dismissed:
+            used_items.update(cluster)
+            continue
+        if pid in existing_by_id and existing_by_id[pid].get("status") == "approved":
+            used_items.update(cluster)
+            continue
+
+        suggested_group = (
+            max(group_votes.items(), key=lambda kv: kv[1])[0]
+            if group_votes
+            else "99 · 通识与课程资料"
+        )
+        suggested_sub = " / ".join(top_terms[:2]).title() if top_terms else seed_term.title()
+        prop = {
+            "id": pid,
+            "status": "pending",
+            "suggested_group": suggested_group,
+            "suggested_sub": suggested_sub,
+            "keywords": top_terms,
+            "paper_count": len(cluster),
+            "sample_papers": [
+                {"key": low_items[i]["key"], "title": low_items[i]["title"]}
+                for i in cluster[:8]
+            ],
+            "detected_at": _utc_timestamp(),
+        }
+        existing_by_id[pid] = prop
+        new_proposals.append(prop)
+        used_items.update(cluster)
+
+    all_props = sorted(
+        existing_by_id.values(),
+        key=lambda x: (x.get("status") != "pending", -int(x.get("paper_count", 0)), x.get("id", "")),
+    )
+    if persist:
+        store["proposals"] = all_props
+        store["dismissed_ids"] = sorted(dismissed)
+        _save_taxonomy_proposals(home_dir, store)
+
+    pending = [p for p in all_props if p.get("status") == "pending"]
+    return {
+        "pending_count": len(pending),
+        "new_detected": len(new_proposals),
+        "low_confidence_total": len(low_items),
+        "proposals": pending,
+    }
+
+
+def dismiss_taxonomy_proposal(home_dir: Path | None, proposal_id: str) -> dict:
+    store = load_taxonomy_proposals(home_dir)
+    dismissed = set(store.get("dismissed_ids") or [])
+    dismissed.add(proposal_id)
+    found = False
+    for p in store.get("proposals") or []:
+        if p.get("id") == proposal_id:
+            p["status"] = "dismissed"
+            found = True
+    store["dismissed_ids"] = sorted(dismissed)
+    _save_taxonomy_proposals(home_dir, store)
+    return {"ok": True, "proposal_id": proposal_id, "found": found, "status": "dismissed"}
+
+
+def approve_taxonomy_proposal(
+    k,
+    proposal_id: str,
+    *,
+    group_name: str | None = None,
+    sub_name: str | None = None,
+    keywords: list[str] | None = None,
+    apply: bool = False,
+) -> dict:
+    """Approve a pending taxonomy proposal, expand domain_taxonomy.json, and optionally apply."""
+    home_dir = Path(k.home).resolve() if (k is not None and hasattr(k, "home")) else _resolve_zotero_source(k)[2]
+    store = load_taxonomy_proposals(home_dir)
+    target = next((p for p in store.get("proposals") or [] if p.get("id") == proposal_id), None)
+    if not target:
+        raise KeyError(f"未找到提案 {proposal_id}")
+
+    grp = (group_name or target.get("suggested_group") or "").strip()
+    sub = (sub_name or target.get("suggested_sub") or "").strip()
+    kws = [str(w).strip() for w in (keywords if keywords is not None else target.get("keywords") or []) if str(w).strip()]
+    if not grp or not sub:
+        raise ValueError("必须提供有效的 group_name 和 sub_name")
+
+    tax_path = home_dir / "domain_taxonomy.json"
+    taxonomy = _load_taxonomy(tax_path)
+
+    # Backup taxonomy before modifying
+    bak_dir = home_dir / ".private" / "backups"
+    bak_dir.mkdir(parents=True, exist_ok=True)
+    bak_path = bak_dir / f"domain_taxonomy_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.json"
+    shutil.copy2(tax_path, bak_path)
+
+    group_obj = next((g for g in taxonomy.get("groups", []) if g.get("name") == grp), None)
+    if group_obj is None:
+        group_obj = {"name": grp, "subdomains": []}
+        taxonomy.setdefault("groups", []).append(group_obj)
+
+    sub_obj = next((s for s in group_obj.get("subdomains", []) if s.get("name") == sub), None)
+    if sub_obj is None:
+        group_obj.setdefault("subdomains", []).append(
+            {"name": sub, "keywords": kws, "weight": 3.0}
+        )
+    else:
+        existing_kws = list(sub_obj.get("keywords") or [])
+        for w in kws:
+            if w not in existing_kws:
+                existing_kws.append(w)
+        sub_obj["keywords"] = existing_kws
+
+    tax_path.write_text(json.dumps(taxonomy, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    target["status"] = "approved"
+    target["approved_group"] = grp
+    target["approved_sub"] = sub
+    target["approved_at"] = _utc_timestamp()
+    _save_taxonomy_proposals(home_dir, store)
+
+    out = {
+        "ok": True,
+        "proposal_id": proposal_id,
+        "group": grp,
+        "sub_domain": sub,
+        "keywords": kws,
+        "taxonomy_backup": str(bak_path),
+        "applied": False,
+    }
+    if apply:
+        if _is_zotero_running():
+            out["note"] = "词表已扩容，但 Zotero 正在运行；关闭 Zotero 后下次巡检或运行 zotero-domains --apply 将自动归类。"
+        else:
+            res = run_zotero_domains(k, apply=True, reorganize_all=False)
+            sync_fast = sync_zotero_domains_fast(k) if k is not None else None
+            out["applied"] = True
+            out["apply_result"] = {
+                "processed_items": res.get("processed_items", 0),
+                "synced_fast": bool(sync_fast),
+            }
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Zotero Domain 分类与重组引擎")
     mode = parser.add_mutually_exclusive_group()
